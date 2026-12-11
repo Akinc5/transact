@@ -75,6 +75,13 @@ def issue_voucher(req: schemas.VoucherIssueRequest, db: Session = Depends(get_db
     if not wallet:
         raise HTTPException(status_code=404, detail="Wallet not registered")
     
+    outstanding = db.query(models.Voucher).filter(
+        models.Voucher.wallet_id == req.wallet_id,
+        models.Voucher.is_active == True,
+        models.Voucher.expiry > datetime.datetime.utcnow()
+    ).all()
+    if sum((reconciliation.money(v.remaining_balance) for v in outstanding), reconciliation.money(0)) + reconciliation.money(req.amount) > reconciliation.money(1000):
+        raise HTTPException(status_code=400, detail="Active offline balance would exceed INR 1,000 demo cap")
     if wallet.balance < req.amount:
         raise HTTPException(status_code=400, detail="Insufficient online ledger balance to issue voucher")
 
