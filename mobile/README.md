@@ -1,16 +1,3 @@
-# transact
+# Transact Flutter client
 
-A new Flutter project.
-
-## Getting Started
-
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+This is the alternative mobile client. For interviews, use the [browser workflow](../README.md) instead of a Flutter build. To run the mobile client locally, start the backend, run `flutter pub get`, then select a supported Flutter target. Network and near-field transfer are simulated; Android Keystore integration has a software fallback. No real payments are processed.

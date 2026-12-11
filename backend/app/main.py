@@ -23,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(
     title="Transact Offline UPI Backend",
-    description="Academic offline payment reconciliation demo; not a live payment service.",
+    description="Academic offline payment reconciliation demo; fictional balances only.",
     version="1.0.0"
 )
 

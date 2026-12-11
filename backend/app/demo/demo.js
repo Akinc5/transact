@@ -33,7 +33,7 @@ function derToRaw(der) {
 }
 async function api(path,body){
  if(!state.online)throw Error('Simulated offline mode: network calls are blocked.');
- const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const response=await fetch(path,{...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),signal:AbortSignal.timeout(20000),cache:'no-store'});
  if(!response.ok){let e;try{e=await response.json()}catch{}throw Error(typeof e?.detail==='string'?e.detail:'API request failed ('+response.status+')');}
  return response.json();
 }
@@ -75,14 +75,14 @@ function renderLedger(){
 function showResult(result){const pre=$('result');if(pre)pre.textContent=JSON.stringify({status:result.status,reconciled:result.reconciled_count,failed:result.failed_count,details:result.details.map(d=>({sequence:d.sequence_number,status:d.status,reason:d.error_message,retryable:d.retryable}))},null,2);}
 function render(){
  renderMetrics();renderLedger();
- document.querySelectorAll('[data-step]').forEach(b=>{const i=Number(b.dataset.step);b.classList.toggle('active',i===state.step);b.classList.toggle('done',i<state.step);b.disabled=state.busy||(i>0&&!state.voucher);});
+ document.querySelectorAll('[data-step]').forEach(b=>{const i=Number(b.dataset.step);b.classList.toggle('active',i===state.step);b.classList.toggle('done',i<state.step);b.disabled=state.busy||(i>0&&!state.voucher)||(i===4&&(!state.lastSettled||state.pending.length>0));});
  $('newSession').disabled=state.busy;$('refresh').disabled=state.busy||!state.online||!state.payer;
  $('noteTitle').textContent=notes[state.step][0];$('note').textContent=notes[state.step][1];
  const stage=$('stage');const actions=(...args)=>'<div class="action-row">'+args.map(([id,label,disabled,secondary])=>'<button id="'+id+'" '+(disabled||state.busy?'disabled':'')+' '+(secondary?'class="secondary"':'')+'>'+label+'</button>').join('')+'</div>';
  if(state.step===0)stage.innerHTML='<div class="eyebrow">PHASE 01 / CONNECTED</div><h2>Mint a signed voucher</h2><p>Generate browser keys, register a fresh fictional payer and merchant, and lock funds in the server ledger. Every walkthrough has a unique identity.</p><label class="field" for="issueAmount">Amount to reserve (₹)</label><input id="issueAmount" type="number" min="1" max="1000" step="0.01" value="1000">'+actions(['issue','Initialize & issue voucher',!!state.voucher],['goOffline','Continue to offline payment',!state.voucher,true])+'<pre id="result"></pre>';
  if(state.step===1)stage.innerHTML='<div class="eyebrow">PHASE 02 / DISCONNECTED</div><h2>Sign an offline payment</h2><p>Switch the simulated network off. Create a receipt and reserve its amount in local voucher state. The server balance will not change yet.</p><label class="field" for="payAmount">Payment amount (₹)</label><input id="payAmount" type="number" min="0.01" max="200" step="0.01" value="100">'+actions(['goOffline','Switch offline',!state.online,true],['pay','Sign payment',state.online||!state.voucher?.is_active||state.pending.some(x=>!x.accepted)],['goVerify','Inspect receipt',!state.last,true])+'<pre id="result"></pre>';
  if(state.step===2)stage.innerHTML='<div class="eyebrow">PHASE 02 / MERCHANT</div><h2>Verify locally before acceptance</h2><p>Validate the voucher and receipt signatures using cached public keys. The payment is provisional until the clearinghouse settles it.</p>'+actions(['verify','Verify & accept receipt',!state.last||!state.pending.some(x=>!x.accepted)||state.online],['goOnline','Reconnect for settlement',!state.pending.length||state.pending.some(x=>!x.accepted),true])+'<pre id="result"></pre>';
- if(state.step===3)stage.innerHTML='<div class="eyebrow">PHASE 03 / CLEARINGHOUSE</div><h2>Reconcile queued receipts</h2><p>Reconnect, upload accepted receipts, and compare the new server ledger and merchant balance. The actual API performs the checks and commits the settlement.</p>'+actions(['goOnline','Reconnect',state.online,true],['sync','Reconcile with server',!state.online||!state.pending.some(x=>x.accepted)],['goLab','Open integrity lab',!state.last||!!state.pending.length,true])+'<pre id="result"></pre>';
+ if(state.step===3)stage.innerHTML='<div class="eyebrow">PHASE 03 / CLEARINGHOUSE</div><h2>Reconcile queued receipts</h2><p>Reconnect, upload accepted receipts, and compare the new server ledger and merchant balance. The actual API performs the checks and commits the settlement.</p>'+actions(['goOnline','Reconnect',state.online||state.pending.some(x=>!x.accepted),true],['sync','Reconcile with server',!state.online||!state.pending.some(x=>x.accepted)],['goLab','Open integrity lab',!state.lastSettled||!!state.pending.length,true])+'<pre id="result"></pre>';
  if(state.step===4)stage.innerHTML='<div class="eyebrow">PHASE 04 / VALIDATION</div><h2>Inspect integrity safeguards</h2><p>Use a settled receipt to demonstrate duplicate handling, gap rejection and the per-payment limit. A conflicting signed receipt deliberately deactivates the demo voucher; run that check last.</p>'+actions(['retry','Retry same receipt',!state.lastSettled||!state.online],['gap','Test sequence gap',!state.voucher?.is_active||!state.online||!!state.pending.length],['limit','Test ₹201 limit',!state.voucher?.is_active||!state.online||!!state.pending.length],['conflict','Test conflicting receipt',!state.lastSettled||!state.voucher?.is_active||!state.online,true])+'<pre id="result"></pre>';
  if(state.step===0&&state.voucher)$('result').textContent=JSON.stringify({id:state.voucher.id,amount:state.voucher.amount,expiry:state.voucher.expiry,signature:state.voucher.signature},null,2);
  if((state.step===1||state.step===2)&&state.last)$('result').textContent=JSON.stringify(state.last,null,2);
@@ -106,21 +106,21 @@ async function issue(amount){
  const server=await api('/api/public-key');state.serverKey=await crypto.subtle.importKey('raw',unhex(server.public_key),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
  state.voucher=await api('/api/vouchers/issue',{wallet_id:state.payer,amount});
  state.localRemaining=state.voucher.remaining_balance;
- const valid=await verifyVoucher();if(!valid)throw Error('Voucher signature did not verify.');
+ const valid=await verifyVoucher();if(!valid){state.voucher=null;state.localRemaining=null;throw Error('Voucher signature did not verify. Start a new walkthrough.');}
  await refresh();log('Voucher signature verified; escrow reserved on server.');status('Voucher issued and verified. Continue to offline payment.');
 }
 async function sync(receipts,normal=false){
  const result=await api('/api/sync',{transactions:receipts});state.lastResult=result;
  if(normal){for(const d of result.details){if(d.status==='SETTLED'||d.status==='DUPLICATE')state.lastSettled=receipts.find(t=>t.signature===d.signature)||state.lastSettled;}
  state.pending=state.pending.filter(x=>!result.details.some(d=>d.signature===x.tx.signature&&!d.retryable));}
- await refresh();log('Server: '+result.details.map(d=>d.status).join(', '));status('Actual server result: '+result.details.map(d=>d.status).join(', '));
+ log('Server: '+result.details.map(d=>d.status).join(', '));status('Actual server result: '+result.details.map(d=>d.status).join(', '));await refresh();
 }
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b||b.disabled)return;
  if(b.dataset.step!==undefined){state.step=Number(b.dataset.step);state.message='';render();return;}
  if(b.id==='newSession'){if(state.pending.length&&!confirm('Discard unsynced demo receipts from this browser?'))return;location.reload();return;}
  if(b.id==='goOffline'){state.online=false;state.step=1;log('Network disabled in demo; no API calls permitted.');status('Offline simulation active.');render();return;}
- if(b.id==='goOnline'){state.online=true;state.step=3;log('Network restored.');status('Ready to submit accepted receipts.');render();return;}
+ if(b.id==='goOnline'){if(state.pending.some(x=>!x.accepted)){status('Verify all pending receipts before reconnecting.',true);return;}state.online=true;state.step=3;log('Network restored.');status('Ready to submit accepted receipts.');render();return;}
  if(b.id==='goVerify'||b.id==='goLab'){state.step=b.id==='goVerify'?2:4;render();return;}
  if(b.id==='issue'){let amount;try{amount=readAmount('issueAmount',1000)}catch(e){status(e.message,true);return;}run(()=>issue(amount));return;}
  if(b.id==='pay'){let amount;try{amount=readAmount('payAmount',Math.min(state.voucher.max_offline_transaction,state.localRemaining));}catch(e){status(e.message,true);return;}run(async()=>{

@@ -1,24 +1,25 @@
+# Secrets and local data
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.transact-key-*
+
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-env/
-venv/
 .venv/
-ENV/
-backend/venv/
-backend/.venv/
-*.db
-*.sqlite3
-
-# Pytest & IDE
+venv/
+env/
 .pytest_cache/
 .coverage
 htmlcov/
-.vscode/
-.idea/
 
 # Flutter / Dart
 **/build/
@@ -28,29 +29,15 @@ htmlcov/
 **/.pub-cache/
 **/.pub/
 
-# Secrets / local certs
-*.pem
-*.key
-
+# Generated artifacts and editor data
 node_modules/
-*.pyc
 .next/
 dist/
-build/
 .cache/
-.turbopack/
-*.class
+*.pdf
+*.zip
+*.log
 .DS_Store
 Thumbs.db
-*.mp4
-*.MP4
-*.avi
-*.mkv
-*.mov
-*.iso
-*.tar.gz
-*.zip
-*.exe
-*.dll
-*.pkl
-/mobile/build/cache.dill.track.dill
+.vscode/
+.idea/

@@ -1,4 +1,4 @@
-name: Backend tests
+name: Backend and browser checks
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -13,8 +13,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install fastapi uvicorn sqlalchemy cryptography pydantic pytest
+      - run: python -m pip install -r requirements-dev.txt
       - run: python -m pytest -q tests
-      - run: python -m pip install playwright
       - run: python -m playwright install --with-deps chromium
       - run: python -m pytest -q browser_tests

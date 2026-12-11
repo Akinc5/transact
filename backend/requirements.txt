@@ -1,11 +1,5 @@
-fastapi
-uvicorn
-sqlalchemy
-cryptography
-pydantic
-pydantic-settings
-pytest
-requests
-xgboost
-scikit-learn
-pandas
+fastapi>=0.115,<1
+uvicorn>=0.32,<1
+sqlalchemy>=2.0,<3
+cryptography>=44
+pydantic>=2.10,<3
