@@ -1,7 +1,7 @@
 """Atomic demo clearing, with one committed database transaction per receipt."""
 import datetime
 from decimal import Decimal
-from sqlalchemy import text, func
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from . import models, schemas, crypto
 
@@ -37,7 +37,7 @@ def valid_signature(tx, public_key):
 
 
 def settle_one(db: Session, tx: schemas.OfflineTransaction):
-    def result(status, error=None, fraud=False, record=False):
+    def result(status, error=None, fraud=False, record=False, retryable=False):
         if record:
             db.add(models.TransactionLedger(
                 voucher_id=tx.voucher_id, sender_wallet_id=tx.sender_wallet_id,
@@ -45,6 +45,7 @@ def settle_one(db: Session, tx: schemas.OfflineTransaction):
                 sequence_number=tx.sequence_number, timestamp=utc_naive(tx.timestamp),
                 signature=tx.signature, status=status, fraud_flag=fraud))
         return schemas.TransactionDetail(
+            voucher_id=tx.voucher_id, signature=tx.signature, retryable=retryable,
             sequence_number=tx.sequence_number, sender=tx.sender_wallet_id,
             receiver=tx.receiver_wallet_id, amount=tx.amount, status=status, error_message=error)
 
@@ -82,7 +83,7 @@ def settle_one(db: Session, tx: schemas.OfflineTransaction):
         voucher.is_active = False
         return result("CONFLICT", "Sequence rollback: below last settled sequence", True, True)
     if tx.sequence_number != voucher.last_settled_seq + 1:
-        return result("REJECTED", "Sequence gap: submit missing earlier receipts first", record=True)
+        return result("REJECTED", "Sequence gap: submit missing earlier receipts first", record=True, retryable=True)
     amount = money(tx.amount)
     if amount > money(voucher.remaining_balance):
         return result("REJECTED", "Insufficient voucher balance", True, True)
