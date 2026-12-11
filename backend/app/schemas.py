@@ -1,6 +1,7 @@
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 from typing import List, Optional
 import datetime
+from decimal import Decimal
 
 class WalletRegister(BaseModel):
     id: str = Field(..., json_schema_extra={"example": "9999999999@transact"})
@@ -15,7 +16,14 @@ class WalletResponse(BaseModel):
 
 class VoucherIssueRequest(BaseModel):
     wallet_id: str = Field(..., json_schema_extra={"example": "9999999999@transact"})
-    amount: float = Field(..., gt=0, le=5000, description="Amount to load, maximum ₹5,000")
+    amount: float = Field(..., gt=0, le=1000, allow_inf_nan=False, description="Demo voucher cap: INR 1,000")
+
+    @field_validator("amount")
+    @classmethod
+    def whole_paise(cls, value):
+        if Decimal(str(value)) != Decimal(str(value)).quantize(Decimal("0.01")):
+            raise ValueError("Amount must have at most two decimal places")
+        return value
 
 class VoucherResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -36,10 +44,17 @@ class OfflineTransaction(BaseModel):
     voucher_id: str
     sender_wallet_id: str
     receiver_wallet_id: str
-    amount: float
-    sequence_number: int
+    amount: float = Field(gt=0, le=1000000, allow_inf_nan=False)
+    sequence_number: int = Field(gt=0, le=2147483647)
     timestamp: datetime.datetime
     signature: str
+
+    @field_validator("amount")
+    @classmethod
+    def whole_paise(cls, value):
+        if Decimal(str(value)) != Decimal(str(value)).quantize(Decimal("0.01")):
+            raise ValueError("Amount must have at most two decimal places")
+        return value
 
 class SyncRequest(BaseModel):
     transactions: List[OfflineTransaction]
