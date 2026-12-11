@@ -1,31 +1,49 @@
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
 import binascii
 import os
 
-SERVER_KEY_PATH = "server_private_key.pem"
+import tempfile
+from pathlib import Path
+
+SERVER_KEY_PATH = os.getenv("TRANSACT_KEY_PATH", "server_private_key.pem")
 
 def get_or_create_server_key() -> ec.EllipticCurvePrivateKey:
-    """Load or generate a secp256r1 private key for signing vouchers."""
-    if os.path.exists(SERVER_KEY_PATH):
-        with open(SERVER_KEY_PATH, "rb") as key_file:
-            private_key = serialization.load_pem_private_key(
-                key_file.read(),
-                password=None
-            )
-            return private_key
-    else:
-        # Generate new secp256r1 key
-        private_key = ec.generate_private_key(ec.SECP256R1())
-        pem = private_key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
-            encryption_algorithm=serialization.NoEncryption()
-        )
-        with open(SERVER_KEY_PATH, "wb") as key_file:
-            key_file.write(pem)
+    """Load a stable demo key, optionally encrypting new PEMs with a passphrase."""
+    path = Path(SERVER_KEY_PATH)
+    secret = os.getenv("TRANSACT_KEY_PASSPHRASE")
+    password = secret.encode("utf-8") if secret else None
+
+    def load():
+        key = serialization.load_pem_private_key(path.read_bytes(), password=password)
+        if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
+            raise ValueError("Expected a P-256 server signing key")
+        return key
+
+    if path.exists():
+        return load()
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.BestAvailableEncryption(password)
+        if password else serialization.NoEncryption()
+    )
+    # Write complete data to a private temporary file, then publish without
+    # replacing a key another process may have generated concurrently.
+    fd, temporary = tempfile.mkstemp(prefix=".transact-key-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(pem)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            return load()
         return private_key
+    finally:
+        os.unlink(temporary)
 
 def get_server_public_key_hex() -> str:
     """Get the hex representation of the server's public key for mobile client verification."""
@@ -65,8 +83,7 @@ def verify_device_signature(public_key_hex: str, payload_str: str, signature_hex
             ec.ECDSA(hashes.SHA256())
         )
         return True
-    except Exception as e:
-        print(f"Device signature verification failed: {e}")
+    except Exception:
         return False
 
 def verify_voucher_signature(voucher_id: str, wallet_id: str, amount: float, expiry_timestamp: int, signature_hex: str) -> bool:
@@ -84,6 +101,5 @@ def verify_voucher_signature(voucher_id: str, wallet_id: str, amount: float, exp
             ec.ECDSA(hashes.SHA256())
         )
         return True
-    except Exception as e:
-        print(f"Voucher signature verification failed: {e}")
+    except Exception:
         return False
