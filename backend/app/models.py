@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Float, Integer, DateTime, Boolean, ForeignKey
+from sqlalchemy import Column, String, Float, Integer, DateTime, Boolean, ForeignKey, Index, text
 from sqlalchemy.orm import relationship
 import datetime
 from .database import Base
@@ -37,6 +37,10 @@ class Voucher(Base):
 
 class TransactionLedger(Base):
     __tablename__ = "transaction_ledger"
+    # Audit failures may share a sequence; only successful settlements must be unique.
+    __table_args__ = (Index("uq_settled_voucher_sequence", "voucher_id", "sequence_number", unique=True,
+                            sqlite_where=text("status = 'SETTLED'"),
+                            postgresql_where=text("status = 'SETTLED'")),)
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     voucher_id = Column(String, ForeignKey("vouchers.id"), nullable=False)
