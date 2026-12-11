@@ -43,14 +43,14 @@ class _TopUpScreenState extends State<TopUpScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           backgroundColor: Colors.redAccent,
-          content: Text("RBI Mandate: Voucher issuance requires an active online bank connection. Please toggle Network to Online."),
+          content: Text("Demo policy: Voucher issuance requires an active online bank connection. Please toggle Network to Online."),
         ),
       );
       return;
     }
 
     final amt = double.tryParse(_amountController.text.trim());
-    if (amt == null || amt <= 0) {
+    if (amt == null || !amt.isFinite || amt <= 0 || (amt * 100 - (amt * 100).round()).abs() > 0.000001) {
       _showSnack("Please enter a valid voucher amount");
       return;
     }
@@ -280,13 +280,13 @@ class _TopUpScreenState extends State<TopUpScreen> {
                           children: [
                             Icon(Icons.policy_rounded, size: 16, color: Color(0xFF00CEC9)),
                             SizedBox(width: 8),
-                            Text("Embedded Risk Constraints (RBI Framework)", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00CEC9))),
+                            Text("Embedded Demo Risk Constraints", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00CEC9))),
                           ],
                         ),
                         const SizedBox(height: 8),
                         _buildRuleLine("Max ₹200.00 per single offline transaction."),
                         _buildRuleLine("Max ₹1,000.00 cumulative spending cap."),
-                        _buildRuleLine("Automatic 7-day expiry with auto-refund on settlement."),
+                        _buildRuleLine("7-day expiry; unused escrow recovery is not implemented."),
                         _buildRuleLine("Cryptographic server signature required for acceptance."),
                       ],
                     ),
