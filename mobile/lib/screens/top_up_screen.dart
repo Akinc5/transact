@@ -19,7 +19,7 @@ class _TopUpScreenState extends State<TopUpScreen> {
   bool _isLoading = false;
   VoucherData? _currentVoucher;
 
-  final List<double> _presetAmounts = [200, 500, 1000, 2000];
+  final List<double> _presetAmounts = [200, 500, 1000];
 
   @override
   void initState() {
@@ -54,8 +54,8 @@ class _TopUpScreenState extends State<TopUpScreen> {
       _showSnack("Please enter a valid voucher amount");
       return;
     }
-    if (amt > 5000) {
-      _showSnack("Maximum RBI offline voucher limit is ₹5,000");
+    if (amt > 1000) {
+      _showSnack("Demo voucher limit is ₹1,000");
       return;
     }
     if (amt > _bankBalance) {
@@ -67,7 +67,12 @@ class _TopUpScreenState extends State<TopUpScreen> {
 
     // Ensure device public key is registered with the clearinghouse
     final pubKey = await KeystoreManager.getPublicKeyHex();
-    await ApiClient.registerWallet(_walletId, pubKey);
+    final registered = await ApiClient.registerWallet(_walletId, pubKey);
+    if (registered == null) {
+      setState(() => _isLoading = false);
+      _showSnack('Wallet registration failed. Check your local demo identity.');
+      return;
+    }
 
     final res = await ApiClient.issueVoucher(_walletId, amt);
     setState(() => _isLoading = false);
@@ -87,6 +92,7 @@ class _TopUpScreenState extends State<TopUpScreen> {
       );
 
       await SecureWalletStorage.saveVoucher(voucher);
+      await SecureWalletStorage.resetSequenceNumber();
 
       // Refresh bank balance from server
       final walletInfo = await ApiClient.getWallet(_walletId);
