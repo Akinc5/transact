@@ -322,3 +322,108 @@ def test_insufficient_voucher_balance(db, client_keypair):
     assert response.failed_count == 1
     assert response.details[0].status == "REJECTED"
     assert "Insufficient voucher balance" in response.details[0].error_message
+
+
+def make_receipt(db, client_keypair, *, amount=100, remaining=1000, cap=1000,
+                 active=True, expires_in=7, sequence=1, other_owner=False):
+    key, public = client_keypair
+    db.add(models.Wallet(id="payer", public_key=public, balance=5000))
+    db.add(models.Wallet(id="merchant", public_key="mock", balance=1000))
+    if other_owner:
+        db.add(models.Wallet(id="owner", public_key="mock", balance=5000))
+    v = models.Voucher(id="v", wallet_id="owner" if other_owner else "payer",
+        amount=1000, remaining_balance=remaining, max_cumulative_spending=cap,
+        max_offline_transaction=200, max_transactions_count=10, is_active=active,
+        expiry=datetime.datetime.utcnow() + datetime.timedelta(days=expires_in), signature="mock")
+    db.add(v)
+    db.commit()
+    now = datetime.datetime.utcnow()
+    tx = schemas.OfflineTransaction(voucher_id="v", sender_wallet_id="payer",
+        receiver_wallet_id="merchant", amount=amount, sequence_number=sequence,
+        timestamp=now, signature=sign_transaction_with_client_key(
+            key, "v", "payer", "merchant", amount, sequence, now))
+    return tx
+
+
+@pytest.mark.parametrize("options,reason", [
+    ({"expires_in": -1}, "Expired"),
+    ({"active": False}, "Inactive"),
+    ({"other_owner": True}, "does not belong"),
+    ({"sequence": 2}, "Sequence gap"),
+    ({"remaining": 950, "cap": 100}, "Cumulative spending"),
+    ({"amount": 201}, "offline risk limit"),
+])
+def test_critical_rejections_do_not_move_money(db, client_keypair, options, reason):
+    tx = make_receipt(db, client_keypair, **options)
+    before = db.get(models.Voucher, "v").remaining_balance
+    db.rollback()  # fresh transaction at the API boundary
+    result = reconciliation.process_sync_transactions(db, schemas.SyncRequest(transactions=[tx]))
+    assert result.reconciled_count == 0
+    assert reason in result.details[0].error_message
+    assert db.get(models.Voucher, "v").remaining_balance == before
+    assert db.get(models.Voucher, "v").last_settled_seq == 0
+    assert db.get(models.Wallet, "merchant").balance == 1000
+
+
+def test_exact_retry_does_not_freeze_or_credit_again(db, client_keypair):
+    tx = make_receipt(db, client_keypair)
+    req = schemas.SyncRequest(transactions=[tx, tx])
+    result = reconciliation.process_sync_transactions(db, req)
+    assert [d.status for d in result.details] == ["SETTLED", "DUPLICATE"]
+    assert db.get(models.Voucher, "v").is_active
+    assert db.get(models.Voucher, "v").remaining_balance == 900
+    assert db.get(models.Wallet, "merchant").balance == 1100
+
+
+def test_gap_can_be_retried_after_missing_receipt(db, client_keypair):
+    tx2 = make_receipt(db, client_keypair, sequence=2)
+    assert reconciliation.process_sync_transactions(db, schemas.SyncRequest(transactions=[tx2])).details[0].status == "REJECTED"
+    key, _ = client_keypair
+    tx1 = tx2.model_copy(update={"sequence_number": 1, "signature":
+        sign_transaction_with_client_key(key, "v", "payer", "merchant", tx2.amount, 1, tx2.timestamp)})
+    result = reconciliation.process_sync_transactions(db, schemas.SyncRequest(transactions=[tx2, tx1]))
+    assert result.reconciled_count == 2
+    assert db.get(models.Voucher, "v").last_settled_seq == 2
+    assert db.get(models.Wallet, "merchant").balance == 1200
+
+
+@pytest.mark.parametrize("amount", [0, -10, float("nan"), float("inf"), 10.001])
+def test_invalid_money_rejected_at_api_boundary(amount):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        schemas.OfflineTransaction(voucher_id="v", sender_wallet_id="payer",
+            receiver_wallet_id="merchant", amount=amount, sequence_number=1,
+            timestamp=datetime.datetime.utcnow(), signature="mock")
+
+
+def test_concurrent_retry_settles_only_once(tmp_path, client_keypair):
+    from concurrent.futures import ThreadPoolExecutor
+    e = create_engine("sqlite:///" + str(tmp_path / "race.db"), connect_args={"check_same_thread": False})
+    Base.metadata.create_all(e)
+    factory = sessionmaker(bind=e, autoflush=False)
+    with factory() as session:
+        tx = make_receipt(session, client_keypair)
+    def submit(_):
+        with factory() as session:
+            return reconciliation.process_sync_transactions(session, schemas.SyncRequest(transactions=[tx])).details[0].status
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = list(pool.map(submit, range(8)))
+    assert statuses.count("SETTLED") == 1
+    assert statuses.count("DUPLICATE") == 7
+    with factory() as session:
+        assert session.get(models.Wallet, "merchant").balance == 1100
+        assert session.get(models.Voucher, "v").remaining_balance == 900
+        assert session.query(models.TransactionLedger).filter_by(status="SETTLED").count() == 1
+    e.dispose()
+
+
+def test_database_rejects_second_settled_sequence(db, client_keypair):
+    from sqlalchemy.exc import IntegrityError
+    tx = make_receipt(db, client_keypair)
+    assert reconciliation.process_sync_transactions(db, schemas.SyncRequest(transactions=[tx])).reconciled_count == 1
+    db.add(models.TransactionLedger(voucher_id="v", sender_wallet_id="payer",
+        receiver_wallet_id="merchant", amount=100, sequence_number=1,
+        timestamp=tx.timestamp, signature=tx.signature, status="SETTLED"))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
