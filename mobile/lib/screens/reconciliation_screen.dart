@@ -56,7 +56,9 @@ class _ReconciliationScreenState extends State<ReconciliationScreen> {
       return;
     }
 
-    final combined = [..._outbox, ..._inbox];
+    final combined = <String, LocalTransaction>{
+      for (final tx in [..._outbox, ..._inbox]) '${tx.voucherId}:${tx.signature}': tx,
+    }.values.toList();
     if (combined.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("No offline transactions in queue to reconcile.")),
@@ -72,19 +74,24 @@ class _ReconciliationScreenState extends State<ReconciliationScreen> {
     if (res != null) {
       _lastSyncResult = res;
 
-      // Update local storage audit statuses
+      // Acknowledge only terminal outcomes. Retryable gaps stay queued.
+      final acknowledged = <String>{};
       if (res['details'] != null) {
         for (var d in res['details']) {
           final seq = d['sequence_number'] as int;
+          final voucherId = d['voucher_id'] as String?;
+          final signature = d['signature'] as String?;
+          if (voucherId == null || signature == null) continue;
           final status = d['status'] as String;
+          final retryable = d['retryable'] == true;
           final err = d['error_message'] as String?;
-          await SecureWalletStorage.updateAuditStatus(seq, status, error: err);
+          await SecureWalletStorage.updateAuditStatus(
+            seq, retryable ? 'PENDING' : status == 'DUPLICATE' ? 'SETTLED' : status,
+            error: err, voucherId: voucherId, signature: signature);
+          if (!retryable) acknowledged.add('$voucherId:$signature');
         }
       }
-
-      // Clear the synced outbox & inbox
-      await SecureWalletStorage.clearOutbox();
-      await SecureWalletStorage.clearInbox();
+      await SecureWalletStorage.removeAcknowledgedReceipts(acknowledged);
 
       // Refresh online bank balances
       final walletId = await SecureWalletStorage.getWalletId() ?? 'akshansh@transact';
