@@ -377,7 +377,9 @@ def test_exact_retry_does_not_freeze_or_credit_again(db, client_keypair):
 
 def test_gap_can_be_retried_after_missing_receipt(db, client_keypair):
     tx2 = make_receipt(db, client_keypair, sequence=2)
-    assert reconciliation.process_sync_transactions(db, schemas.SyncRequest(transactions=[tx2])).details[0].status == "REJECTED"
+    gap = reconciliation.process_sync_transactions(db, schemas.SyncRequest(transactions=[tx2])).details[0]
+    assert gap.status == "REJECTED"
+    assert gap.retryable and gap.voucher_id == tx2.voucher_id and gap.signature == tx2.signature
     key, _ = client_keypair
     tx1 = tx2.model_copy(update={"sequence_number": 1, "signature":
         sign_transaction_with_client_key(key, "v", "payer", "merchant", tx2.amount, 1, tx2.timestamp)})
@@ -427,3 +429,16 @@ def test_database_rejects_second_settled_sequence(db, client_keypair):
     with pytest.raises(IntegrityError):
         db.commit()
     db.rollback()
+
+
+def test_encrypted_key_persists(tmp_path, monkeypatch):
+    keyfile = tmp_path / "server.pem"
+    monkeypatch.setattr(crypto, "SERVER_KEY_PATH", str(keyfile))
+    monkeypatch.setenv("TRANSACT_KEY_PASSPHRASE", "test-passphrase")
+    public = crypto.get_server_public_key_hex()
+    assert b"ENCRYPTED PRIVATE KEY" in keyfile.read_bytes()
+    assert crypto.get_server_public_key_hex() == public
+    monkeypatch.setenv("TRANSACT_KEY_PASSPHRASE", "wrong-passphrase")
+    with pytest.raises(ValueError):
+        crypto.get_server_public_key_hex()
+    assert b"ENCRYPTED PRIVATE KEY" in keyfile.read_bytes()
