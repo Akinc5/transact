@@ -42,12 +42,12 @@ def get_public_key():
 @app.post("/api/wallets/register", response_model=schemas.WalletResponse, status_code=status.HTTP_201_CREATED)
 def register_wallet(wallet: schemas.WalletRegister, db: Session = Depends(get_db)):
     """Register a mobile device public key under a unique wallet ID (UPI ID or Phone number)."""
-    db_wallet = db.query(models.Wallet).filter(models.Wallet.id == wallet.id).first()
+    reconciliation.begin_write(db)
+    db_wallet = db.query(models.Wallet).filter(models.Wallet.id == wallet.id).with_for_update().first()
     if db_wallet:
-        # For ease of testing and demoing, let's allow updating the public key if the wallet already exists
-        db_wallet.public_key = wallet.public_key
+        if db_wallet.public_key != wallet.public_key:
+            raise HTTPException(status_code=409, detail="Wallet already registered with another key")
         db.commit()
-        db.refresh(db_wallet)
         return db_wallet
 
     db_wallet = models.Wallet(id=wallet.id, public_key=wallet.public_key)
