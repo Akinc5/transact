@@ -53,9 +53,9 @@ graph LR
 
 | Threat Vector | Attack Mechanism | Mitigation |
 | :--- | :--- | :--- |
-| **Double-spending** | Sender broadcasts the same signed sequence number to multiple merchants before either syncs. | Clearinghouse enforces a unique index on `(voucher_id, sequence_number)`. Only the first authentic submission settles; every later one is flagged `DUPLICATE`/`CONFLICT` and the voucher is blacklisted. |
-| **Transaction replay** | Malicious merchant resubmits a valid receipt to get paid twice. | Unique per-transaction signatures plus sequence tracking mean repeat submissions are recognized and dropped without a second disbursement. |
-| **State rollback** | Device is rooted, local DB is snapshotted, funds are spent, then the snapshot is restored to "reset" the balance. | Reconciliation compares each submitted sequence against `last_settled_seq`. Any `seq ≤ last_settled_seq` triggers an immediate `CONFLICT` alert. |
+| **Double-spending** | Sender broadcasts the same signed sequence number to multiple merchants before either syncs. | Clearinghouse enforces a unique index on `(voucher_id, sequence_number)`. Only one successful settlement per voucher/sequence is permitted. Identical retries return `DUPLICATE`; conflicting signed receipts return `CONFLICT` and deactivate the voucher. |
+| **Transaction replay** | Malicious merchant resubmits a valid receipt to get paid twice. | Identical signed receipts are recognized by their settled transaction fields; retries do not credit again or freeze a legitimate voucher. Conflicting signed receipts freeze the voucher. |
+| **State rollback** | Device is rooted, local DB is snapshotted, funds are spent, then the snapshot is restored to "reset" the balance. | Reconciliation compares each submitted sequence against `last_settled_seq`. Previously settled conflicting receipts trigger `CONFLICT`; sequence gaps are retryable rejections. |
 | **Key extraction** | Malware attempts to read the signing key out of app memory. | Private keys are generated and held exclusively inside Android Keystore (StrongBox/TEE); raw key material never enters application memory. |
 
 ---
@@ -126,7 +126,7 @@ cd backend
 python -m venv venv
 .\venv\Scripts\activate   # Windows
 pip install -r requirements.txt
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 API docs live at `http://127.0.0.1:8000/docs`.
 
@@ -186,3 +186,23 @@ transact/
 │   └── pubspec.yaml
 └── README.md
 ```
+
+
+## Reconciliation hardening and verification
+
+- Reject invalid ownership, invalid signatures, inactive or expired vouchers, sequence gaps, nonpositive/nonfinite/sub-paise amounts, over-limit receipts and excessive cumulative spending. Server clock governs voucher expiry; receipts uploaded after expiry are rejected, even if signed earlier.
+- Voucher issuance enforces a ₹1,000 demo cap per voucher and aggregate active, unexpired offline balance per wallet; each voucher has a ₹200 transaction cap (or its smaller issued amount), ten-transaction count cap and seven-day expiry.
+- Each receipt is reconciled in its own database transaction. SQLite uses `BEGIN IMMEDIATE` before validation reads; the settled ledger has a partial unique index on voucher and sequence. Rejected attempts remain audit records without consuming a sequence. Identical retries are harmless; conflicting signed receipts deactivate the voucher. Gap receipts remain queued by the demo client until acknowledged.
+- SQLite is the tested target. The code uses row-lock queries for databases that support them, but PostgreSQL/multi-host production concurrency and migration are not certified.
+- Registration no longer overwrites existing public keys. Localhost/127.0.0.1 browser origins are allowed; additional exact origins can be set via `ALLOWED_ORIGINS` (comma-separated). CORS is not authentication.
+- Run `python -m pytest -q` from `backend/`; GitHub Actions runs the backend suite on pushes.
+
+### Local signing key
+
+By default the demo creates a local, ignored PEM file. For a **new** key, set `TRANSACT_KEY_PASSPHRASE` before first startup to encrypt the PEM; `TRANSACT_KEY_PATH` optionally selects its path. Keep the same passphrase and key between restarts. An existing unencrypted key is not silently converted or rotated. Back it up and migrate it deliberately before enabling encryption. Private keys and passphrases must never enter Git. Cloud KMS/HSM integration and controlled rotation remain production work.
+
+### Deliberate production roadmap
+
+This is an academic simulation, not an authorized payment or banking service. Authentication, endpoint authorization (including issuance/reset/ledger access), real escrow recovery and bank settlement, full fixed-point database migration, multi-voucher client storage, actual BLE/NFC transport, device attestation, durable encrypted client queues and real fraud models are not complete. The web/desktop signing fallback uses software keys; do not claim hardware isolation there. Run only on localhost or within a trusted demo environment. Do not expose unauthenticated demo endpoints publicly.
+
+**Existing local database:** the server adds the settled-sequence unique index at startup. If historical data already contains duplicate settled rows, startup fails rather than deleting or altering the financial history. Back up the database and investigate duplicates; use a fresh disposable database only for a clean demo. Existing vouchers may have been issued with the previous caps and timestamp policy; use newly issued vouchers for rehearsals.
