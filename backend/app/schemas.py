@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, field_serializer
 from typing import List, Optional
 import datetime
 from decimal import Decimal
@@ -39,6 +39,12 @@ class VoucherResponse(BaseModel):
     last_settled_seq: int
     signature: str
     is_active: bool
+
+    @field_serializer('expiry')
+    def serialize_expiry(self, value):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=datetime.timezone.utc)
+        return value.isoformat()
 
 class OfflineTransaction(BaseModel):
     voucher_id: str
