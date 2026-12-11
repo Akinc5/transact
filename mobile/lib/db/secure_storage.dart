@@ -263,6 +263,18 @@ class SecureWalletStorage {
     await prefs.remove(_keyInbox);
   }
 
+  /// Retain unconfirmed or retryable receipts instead of dropping the entire batch.
+  static Future<void> removeAcknowledgedReceipts(Set<String> acknowledged) async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in [_keyOutbox, _keyInbox]) {
+      final raw = prefs.getString(key);
+      if (raw == null) continue;
+      final rows = (jsonDecode(raw) as List).map((m) => LocalTransaction.fromMap(m));
+      final kept = rows.where((tx) => !acknowledged.contains('${tx.voucherId}:${tx.signature}'));
+      await prefs.setString(key, jsonEncode(kept.map((tx) => tx.toMap()).toList()));
+    }
+  }
+
   // --- Audit History Log ---
   static Future<List<LocalTransaction>> getAuditHistory() async {
     final prefs = await SharedPreferences.getInstance();
@@ -281,10 +293,10 @@ class SecureWalletStorage {
     await prefs.setString(_keyAuditHistory, jsonStr);
   }
 
-  static Future<void> updateAuditStatus(int sequenceNumber, String status, {String? error}) async {
+  static Future<void> updateAuditStatus(int sequenceNumber, String status, {String? error, String? voucherId, String? signature}) async {
     final history = await getAuditHistory();
     final updated = history.map((tx) {
-      if (tx.sequenceNumber == sequenceNumber) {
+      if (tx.sequenceNumber == sequenceNumber && (voucherId == null || tx.voucherId == voucherId) && (signature == null || tx.signature == signature)) {
         return LocalTransaction(
           voucherId: tx.voucherId,
           senderWalletId: tx.senderWalletId,
