@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 import uuid
+import os
 import datetime
 from typing import List
 
@@ -9,20 +10,26 @@ from . import models, schemas, crypto, reconciliation
 
 # Initialize SQLite database tables
 Base.metadata.create_all(bind=engine)
+# create_all does not retrofit indexes on an existing table. Preserve old data;
+# startup deliberately fails if historical settled duplicates must be reconciled.
+for index in models.TransactionLedger.__table__.indexes:
+    if index.name == 'uq_settled_voucher_sequence':
+        index.create(bind=engine, checkfirst=True)
 
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(
     title="Transact Offline UPI Backend",
-    description="Secure, production-grade offline payment reconciliation backend service.",
+    description="Academic offline payment reconciliation demo; not a live payment service.",
     version="1.0.0"
 )
 
 # Enable CORS for Flutter web / local client debugging
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=[origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "").split(",") if origin.strip()],
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -63,7 +70,8 @@ def issue_voucher(req: schemas.VoucherIssueRequest, db: Session = Depends(get_db
     Issue a cryptographically signed voucher for offline use.
     Deducts the voucher amount from the user's online bank ledger balance.
     """
-    wallet = db.query(models.Wallet).filter(models.Wallet.id == req.wallet_id).first()
+    reconciliation.begin_write(db)
+    wallet = db.query(models.Wallet).filter(models.Wallet.id == req.wallet_id).with_for_update().first()
     if not wallet:
         raise HTTPException(status_code=404, detail="Wallet not registered")
     
@@ -71,12 +79,12 @@ def issue_voucher(req: schemas.VoucherIssueRequest, db: Session = Depends(get_db
         raise HTTPException(status_code=400, detail="Insufficient online ledger balance to issue voucher")
 
     # Lock the funds from the online wallet ledger balance
-    wallet.balance -= req.amount
+    wallet.balance = float(reconciliation.money(wallet.balance) - reconciliation.money(req.amount))
     
     voucher_id = str(uuid.uuid4())
     # Voucher expires in 7 days
     expiry = datetime.datetime.utcnow() + datetime.timedelta(days=7)
-    expiry_timestamp = int(expiry.timestamp())
+    expiry_timestamp = int(expiry.replace(tzinfo=datetime.timezone.utc).timestamp())
 
     # Generate server cryptographic signature
     signature = crypto.sign_voucher(
@@ -158,6 +166,7 @@ def get_fraud_dashboard(db: Session = Depends(get_db)):
 @app.post("/api/reset-demo")
 def reset_demo(db: Session = Depends(get_db)):
     """Reset database tables for a fresh demonstration run."""
+    reconciliation.begin_write(db)
     db.query(models.TransactionLedger).delete()
     db.query(models.Voucher).delete()
     # Reset wallet balances to 10,000
