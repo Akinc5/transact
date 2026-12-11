@@ -21,18 +21,18 @@ class _DemoFraudScreenState extends State<DemoFraudScreen> {
 
   final List<Map<String, String>> _attacks = [
     {
-      'title': '1. Replay Double-Spend (Same Seq to 2 Merchants)',
-      'description': 'The attacker pays Merchant A ₹100 with Seq #1, then re-broadcasts the exact same signed payload to Merchant B to get free goods.',
-      'expected': 'Backend detects duplicate transaction signature & sequence, flags as DUPLICATE and refuses settlement to Merchant B.',
+      'title': '1. Duplicate Receipt / Replay',
+      'description': 'The same signed receipt is uploaded twice, as may happen when both parties sync.',
+      'expected': 'Backend returns DUPLICATE and credits the receiver only once without freezing the voucher.',
     },
     {
-      'title': '2. Sequence Rollback / Forking (Reused Monotonic Seq)',
-      'description': 'The attacker resets their local database back to Seq #1 and signs a different ₹150 transaction after already settling Seq #2.',
-      'expected': 'Backend detects sequence rollback (Seq 1 <= last_settled_seq 2), flags as CONFLICT / FRAUD, locks the voucher.',
+      'title': '2. Missing Sequence / Gap',
+      'description': 'A receipt arrives with a sequence ahead of the next expected sequence.',
+      'expected': 'Backend rejects the gap without moving money; missing receipts must be submitted first.',
     },
     {
       'title': '3. Single Offline Transaction Cap Breach (> ₹200)',
-      'description': 'The attacker bypasses client UI validation and signs an offline transaction of ₹800 (exceeding RBI ₹200 cap).',
+      'description': 'The attacker bypasses client UI validation and signs an offline transaction of ₹800 (exceeding the demo ₹200 cap).',
       'expected': 'Backend reconciliation engine enforces max_offline_transaction policy, immediately REJECTS settlement and flags wallet.',
     },
   ];
@@ -84,7 +84,7 @@ class _DemoFraudScreenState extends State<DemoFraudScreen> {
     if (_selectedAttackIndex == 0) {
       // Scenario 1: Replay Attack (Send exact same tx twice)
       final seq = await SecureWalletStorage.getNextSequenceNumber();
-      final time = DateTime.now().toIso8601String();
+      final time = DateTime.now().toUtc().toIso8601String();
       final payload = "${voucher.id}:$walletId:merchant_a@transact:100.00:$seq:$time";
       final sig = await KeystoreManager.signPayload(payload);
 
@@ -101,7 +101,7 @@ class _DemoFraudScreenState extends State<DemoFraudScreen> {
       final tx2Replay = LocalTransaction(
         voucherId: voucher.id,
         senderWalletId: walletId,
-        receiverWalletId: "merchant_b@transact",
+        receiverWalletId: "merchant_a@transact",
         amount: 100.0,
         sequenceNumber: seq, // Duplicate sequence!
         timestampIso: time,
@@ -110,39 +110,24 @@ class _DemoFraudScreenState extends State<DemoFraudScreen> {
 
       attackBatch = [tx1, tx2Replay];
     } else if (_selectedAttackIndex == 1) {
-      // Scenario 2: Rollback / Fork Attack (Reused Seq with different payload)
-      // First settle seq #5, then try to submit seq #2
-      final time1 = DateTime.now().toIso8601String();
-      final p1 = "${voucher.id}:$walletId:legit_merchant@transact:50.00:5:$time1";
-      final sig1 = await KeystoreManager.signPayload(p1);
-      final txLegit = LocalTransaction(
+      // Scenario 2: submit a receipt ahead of the local sequence.
+      final seq = (await SecureWalletStorage.getCurrentSequenceNumber()) + 2;
+      final time = DateTime.now().toUtc().toIso8601String();
+      final payload = "${voucher.id}:$walletId:merchant_a@transact:50.00:$seq:$time";
+      final sig = await KeystoreManager.signPayload(payload);
+      attackBatch = [LocalTransaction(
         voucherId: voucher.id,
         senderWalletId: walletId,
-        receiverWalletId: "legit_merchant@transact",
+        receiverWalletId: "merchant_a@transact",
         amount: 50.0,
-        sequenceNumber: 5,
-        timestampIso: time1,
-        signature: sig1,
-      );
-
-      final time2 = DateTime.now().toIso8601String();
-      final p2 = "${voucher.id}:$walletId:victim_merchant@transact:80.00:2:$time2";
-      final sig2 = await KeystoreManager.signPayload(p2);
-      final txRollback = LocalTransaction(
-        voucherId: voucher.id,
-        senderWalletId: walletId,
-        receiverWalletId: "victim_merchant@transact",
-        amount: 80.0,
-        sequenceNumber: 2, // Rollback! 2 < 5
-        timestampIso: time2,
-        signature: sig2,
-      );
-
-      attackBatch = [txLegit, txRollback];
+        sequenceNumber: seq,
+        timestampIso: time,
+        signature: sig,
+      )];
     } else {
       // Scenario 3: Limit Breach (> ₹200)
       final seq = await SecureWalletStorage.getNextSequenceNumber();
-      final time = DateTime.now().toIso8601String();
+      final time = DateTime.now().toUtc().toIso8601String();
       final p = "${voucher.id}:$walletId:expensive_merchant@transact:800.00:$seq:$time";
       final sig = await KeystoreManager.signPayload(p);
       final txBreach = LocalTransaction(
