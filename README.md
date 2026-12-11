@@ -206,3 +206,42 @@ By default the demo creates a local, ignored PEM file. For a **new** key, set `T
 This is an academic simulation, not an authorized payment or banking service. Authentication, endpoint authorization (including issuance/reset/ledger access), real escrow recovery and bank settlement, full fixed-point database migration, multi-voucher client storage, actual BLE/NFC transport, device attestation, durable encrypted client queues and real fraud models are not complete. The web/desktop signing fallback uses software keys; do not claim hardware isolation there. Run only on localhost or within a trusted demo environment. Do not expose unauthenticated demo endpoints publicly.
 
 **Existing local database:** the server adds the settled-sequence unique index at startup. If historical data already contains duplicate settled rows, startup fails rather than deleting or altering the financial history. Back up the database and investigate duplicates; use a fresh disposable database only for a clean demo. Existing vouchers may have been issued with the previous caps and timestamp policy; use newly issued vouchers for rehearsals.
+
+
+## Browser walkthrough (recommended for interviews)
+
+No Flutter, Node.js, external CDN or separate frontend server is required. From the repository root, on Windows PowerShell:
+
+```powershell
+cd backend
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install fastapi uvicorn sqlalchemy cryptography pydantic
+$env:DATABASE_URL = "sqlite:///./interview-demo.db"
+$env:TRANSACT_KEY_PATH = "interview-demo-key.pem"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Open **http://127.0.0.1:8000/demo** in Chrome or Edge. The dedicated database and ignored signing-key file preserve your normal Flutter demo database. Use a fresh browser walkthrough for every presentation; this creates new fictional wallet IDs rather than resetting the entire database.
+
+### Five-minute presentation
+
+1. **Issue voucher:** click Initialize & issue voucher with ₹1,000. The actual server creates a signed voucher and reserves demo funds. The browser verifies the server signature.
+2. **Pay offline:** switch the simulated network offline and sign a ₹100 receipt. Browser Web Crypto creates a P-256 ECDSA signature without API calls; the receipt is stored in memory.
+3. **Verify receipt:** click Verify & accept receipt. The merchant simulator validates the voucher and receipt signatures locally. Acceptance is provisional, not bank settlement.
+4. **Reconcile:** reconnect and click Reconcile with server. The real API updates the voucher and receiver balance in a single SQLite transaction. The ledger shows SETTLED.
+5. **Integrity lab:** retry the same receipt (DUPLICATE, no extra credit), test a sequence gap (retryable REJECTED), and test ₹201 (REJECTED for the demo per-payment limit). Run the conflicting-receipt check last because it deliberately deactivates the voucher.
+
+The page includes presenter notes, a live event trace, actual server ledger rows for the generated payer and a system-design diagram. The web assets are in `backend/app/demo/` and served by FastAPI at `/demo`. This is a browser-only walkthrough: connectivity and merchant transport are simulated, keys are software Web Crypto keys, and pending receipts are in memory and lost on refresh. It is not a production payment system. Do not expose this unauthenticated service to the public internet.
+
+### Browser smoke test
+
+With Python 3.11 and backend dependencies installed, run from `backend/`:
+
+```sh
+python -m pip install pytest playwright
+python -m playwright install chromium
+python -m pytest -q tests
+python -m pytest -q browser_tests
+```
+
+The Chromium test launches an isolated temporary backend and exercises voucher issuance, offline signing without network calls, local signature verification, settlement, duplicate retry, sequence gap, limit rejection and conflict deactivation. GitHub Actions is configured to execute it as well.
