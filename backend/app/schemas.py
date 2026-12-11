@@ -66,6 +66,9 @@ class SyncRequest(BaseModel):
     transactions: List[OfflineTransaction]
 
 class TransactionDetail(BaseModel):
+    voucher_id: str
+    signature: str
+    retryable: bool = False
     sequence_number: int
     sender: str
     receiver: str
