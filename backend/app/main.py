@@ -4,6 +4,9 @@ import uuid
 import os
 import datetime
 from typing import List
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 
 from .database import engine, Base, get_db
 from . import models, schemas, crypto, reconciliation
@@ -183,3 +186,12 @@ def reset_demo(db: Session = Depends(get_db)):
     db.commit()
     return {"status": "Demo reset successful", "wallets_reset": len(wallets)}
 
+
+# Dependency-free browser demo; same origin as the API, no Flutter build required.
+DEMO_DIR = Path(__file__).resolve().parent / "demo"
+app.mount("/demo-assets", StaticFiles(directory=DEMO_DIR), name="demo-assets")
+
+@app.get("/", include_in_schema=False)
+@app.get("/demo", include_in_schema=False)
+def browser_demo():
+    return FileResponse(DEMO_DIR / "index.html")
