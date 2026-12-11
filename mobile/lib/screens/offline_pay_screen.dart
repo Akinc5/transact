@@ -51,6 +51,14 @@ class _OfflinePayScreenState extends State<OfflinePayScreen> {
       return;
     }
 
+    if (DateTime.now().millisecondsSinceEpoch >= v.expiryTimestamp) {
+      _showSnack('Voucher expired. Issue a new voucher online.');
+      return;
+    }
+    if (_currentSeq >= v.maxTransactionsCount) {
+      _showSnack('Maximum offline transaction count reached.');
+      return;
+    }
     final recipient = _recipientController.text.trim();
     if (recipient.isEmpty) {
       _showSnack("Please enter recipient UPI ID");
@@ -58,7 +66,7 @@ class _OfflinePayScreenState extends State<OfflinePayScreen> {
     }
 
     final amt = double.tryParse(_amountController.text.trim());
-    if (amt == null || amt <= 0) {
+    if (amt == null || !amt.isFinite || amt <= 0 || (amt * 100 - (amt * 100).round()).abs() > 0.000001) {
       _showSnack("Please enter a valid amount");
       return;
     }
@@ -68,6 +76,10 @@ class _OfflinePayScreenState extends State<OfflinePayScreen> {
       return;
     }
 
+    if (v.amount - v.remainingBalance + amt > v.maxCumulativeSpending + 0.000001) {
+      _showSnack('Cumulative spending limit reached.');
+      return;
+    }
     if (amt > v.maxOfflineTransaction) {
       _showSnack("Risk Limit Breach: Amount ₹$amt exceeds single offline tx cap of ₹${v.maxOfflineTransaction.toStringAsFixed(0)}");
       return;
@@ -77,7 +89,7 @@ class _OfflinePayScreenState extends State<OfflinePayScreen> {
 
     // 1. Monotonic Sequence Advance
     final nextSeq = await SecureWalletStorage.getNextSequenceNumber();
-    final timestampIso = DateTime.now().toIso8601String();
+    final timestampIso = DateTime.now().toUtc().toIso8601String();
 
     // 2. Canonical Payload: voucher_id:sender_id:receiver_id:amount:seq_no:timestamp_iso
     final formattedAmt = amt.toStringAsFixed(2);
