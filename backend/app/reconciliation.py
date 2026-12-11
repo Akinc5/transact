@@ -1,167 +1,125 @@
+"""Atomic demo clearing, with one committed database transaction per receipt."""
+import datetime
+from decimal import Decimal
+from sqlalchemy import text, func
 from sqlalchemy.orm import Session
 from . import models, schemas, crypto
-import datetime
+
+
+def utc_naive(value):
+    """Database timestamps are UTC without tzinfo; normalize aware inputs."""
+    if value.tzinfo is not None:
+        return value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def begin_write(db):
+    # SQLite ignores SELECT FOR UPDATE. Acquire its write reservation BEFORE reads.
+    # Each receipt (or voucher issuance) uses a fresh transaction.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(text("BEGIN IMMEDIATE"))
+
+
+def money(value):
+    return Decimal(str(value)).quantize(Decimal("0.01"))
+
+
+def valid_signature(tx, public_key):
+    # Dart omits the last three fractional digits when they are zero. Accept
+    # equivalent ISO representations without changing the signed fields.
+    timestamps = {tx.timestamp.isoformat(), tx.timestamp.isoformat(timespec="microseconds")}
+    if tx.timestamp.microsecond % 1000 == 0:
+        timestamps.add(tx.timestamp.isoformat(timespec="milliseconds"))
+    timestamps |= {t.replace("+00:00", "Z") for t in timestamps if t.endswith("+00:00")}
+    return any(crypto.verify_device_signature(
+        public_key, f"{tx.voucher_id}:{tx.sender_wallet_id}:{tx.receiver_wallet_id}:{tx.amount:.2f}:{tx.sequence_number}:{ts}", tx.signature
+    ) for ts in timestamps)
+
+
+def settle_one(db: Session, tx: schemas.OfflineTransaction):
+    def result(status, error=None, fraud=False, record=False):
+        if record:
+            db.add(models.TransactionLedger(
+                voucher_id=tx.voucher_id, sender_wallet_id=tx.sender_wallet_id,
+                receiver_wallet_id=tx.receiver_wallet_id, amount=tx.amount,
+                sequence_number=tx.sequence_number, timestamp=utc_naive(tx.timestamp),
+                signature=tx.signature, status=status, fraud_flag=fraud))
+        return schemas.TransactionDetail(
+            sequence_number=tx.sequence_number, sender=tx.sender_wallet_id,
+            receiver=tx.receiver_wallet_id, amount=tx.amount, status=status, error_message=error)
+
+    voucher = db.query(models.Voucher).filter_by(id=tx.voucher_id).with_for_update().first()
+    if voucher is None:
+        return result("REJECTED", "Invalid Voucher ID")
+    if voucher.wallet_id != tx.sender_wallet_id:
+        return result("REJECTED", "Voucher does not belong to sender")
+    sender = db.get(models.Wallet, tx.sender_wallet_id)
+    if sender is None:
+        return result("REJECTED", "Sender wallet not registered")
+    if not valid_signature(tx, sender.public_key):
+        return result("REJECTED", "Cryptographic signature verification failed")
+
+    # Only settled rows consume sequence numbers or limits. Identical receipts
+    # can arrive from both parties; retrying one must not freeze a valid voucher.
+    existing = db.query(models.TransactionLedger).filter_by(
+        voucher_id=tx.voucher_id, sequence_number=tx.sequence_number, status="SETTLED").first()
+    if existing is not None:
+        same = (existing.sender_wallet_id == tx.sender_wallet_id
+                and existing.receiver_wallet_id == tx.receiver_wallet_id
+                and money(existing.amount) == money(tx.amount)
+                and utc_naive(existing.timestamp) == utc_naive(tx.timestamp))
+        if same:
+            return result("DUPLICATE", "Receipt already settled; no second credit", record=True)
+        voucher.is_active = False
+        return result("CONFLICT", "Double spend detected: sequence number already used", True, True)
+
+    if not voucher.is_active:
+        return result("REJECTED", "Inactive voucher", record=True)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    if utc_naive(voucher.expiry) <= now or utc_naive(tx.timestamp) >= utc_naive(voucher.expiry):
+        return result("REJECTED", "Expired voucher", record=True)
+    if tx.sequence_number <= voucher.last_settled_seq:
+        voucher.is_active = False
+        return result("CONFLICT", "Sequence rollback: below last settled sequence", True, True)
+    if tx.sequence_number != voucher.last_settled_seq + 1:
+        return result("REJECTED", "Sequence gap: submit missing earlier receipts first", record=True)
+    amount = money(tx.amount)
+    if amount > money(voucher.remaining_balance):
+        return result("REJECTED", "Insufficient voucher balance", True, True)
+    if amount > money(voucher.max_offline_transaction):
+        return result("REJECTED", "Transaction exceeds offline risk limit", True, True)
+    # Use escrow consumption, not rejected audit rows, for cumulative spending.
+    spent = money(voucher.amount) - money(voucher.remaining_balance)
+    if spent + amount > money(voucher.max_cumulative_spending):
+        return result("REJECTED", "Cumulative spending limit exceeded", True, True)
+    if voucher.last_settled_seq >= voucher.max_transactions_count:
+        return result("REJECTED", "Maximum number of transactions reached", True, True)
+
+    receiver = db.query(models.Wallet).filter_by(id=tx.receiver_wallet_id).with_for_update().first()
+    if receiver is None:
+        # Preserve mock merchant onboarding; never create wallets for rejected receipts.
+        receiver = models.Wallet(id=tx.receiver_wallet_id, public_key="00" * 33, balance=1000.0)
+        db.add(receiver)
+        db.flush()
+    voucher.remaining_balance = float(money(voucher.remaining_balance) - amount)
+    voucher.last_settled_seq = tx.sequence_number
+    receiver.balance = float(money(receiver.balance) + amount)
+    return result("SETTLED", record=True)
+
 
 def process_sync_transactions(db: Session, sync_req: schemas.SyncRequest) -> schemas.SyncResponse:
-    """
-    Process batch of offline transactions uploaded by syncing devices.
-    Executes sequence verification, cryptographic signature checks,
-    and ledger reconciliation. Detects double-spends.
-    """
-    # Sort transactions chronologically to process sequence numbers in order
-    sorted_txs = sorted(sync_req.transactions, key=lambda tx: (tx.voucher_id, tx.sequence_number, tx.timestamp))
-    
-    reconciled_count = 0
-    failed_count = 0
     details = []
-
-    for tx in sorted_txs:
-        status = "SETTLED"
-        error_msg = None
-        fraud_flag = False
-
-        # 1. Fetch Sender Wallet & Public Key
-        sender_wallet = db.query(models.Wallet).filter(models.Wallet.id == tx.sender_wallet_id).first()
-        if not sender_wallet:
-            failed_count += 1
-            details.append(schemas.TransactionDetail(
-                sequence_number=tx.sequence_number,
-                sender=tx.sender_wallet_id,
-                receiver=tx.receiver_wallet_id,
-                amount=tx.amount,
-                status="REJECTED",
-                error_message="Sender wallet not registered"
-            ))
-            continue
-
-        # 2. Fetch Voucher
-        voucher = db.query(models.Voucher).filter(models.Voucher.id == tx.voucher_id).first()
-        if not voucher:
-            failed_count += 1
-            details.append(schemas.TransactionDetail(
-                sequence_number=tx.sequence_number,
-                sender=tx.sender_wallet_id,
-                receiver=tx.receiver_wallet_id,
-                amount=tx.amount,
-                status="REJECTED",
-                error_message="Invalid Voucher ID"
-            ))
-            continue
-
-        # 3. Verify Sender's Signature on the Transaction
-        # Format payload precisely: voucher_id:sender_id:receiver_id:amount:seq_no:timestamp_iso
-        # Use ISO format for timestamp
-        timestamp_str = tx.timestamp.isoformat()
-        payload = f"{tx.voucher_id}:{tx.sender_wallet_id}:{tx.receiver_wallet_id}:{tx.amount:.2f}:{tx.sequence_number}:{timestamp_str}"
-        
-        is_sig_valid = crypto.verify_device_signature(
-            public_key_hex=sender_wallet.public_key,
-            payload_str=payload,
-            signature_hex=tx.signature
-        )
-
-        if not is_sig_valid:
-            failed_count += 1
-            details.append(schemas.TransactionDetail(
-                sequence_number=tx.sequence_number,
-                sender=tx.sender_wallet_id,
-                receiver=tx.receiver_wallet_id,
-                amount=tx.amount,
-                status="REJECTED",
-                error_message="Cryptographic signature verification failed"
-            ))
-            continue
-
-        # 4. Check for Double-Spend / Sequence Replays
-        # If sequence number has already been settled for this voucher
-        existing_tx = db.query(models.TransactionLedger).filter(
-            models.TransactionLedger.voucher_id == tx.voucher_id,
-            models.TransactionLedger.sequence_number == tx.sequence_number
-        ).first()
-
-        if existing_tx:
-            status = "DUPLICATE" if existing_tx.signature == tx.signature else "CONFLICT"
-            fraud_flag = True
-            error_msg = "Double spend detected: sequence number already used"
-            failed_count += 1
-        elif tx.sequence_number <= voucher.last_settled_seq:
-            status = "CONFLICT"
-            fraud_flag = True
-            error_msg = f"Sequence rollback: transaction sequence {tx.sequence_number} is below last settled {voucher.last_settled_seq}"
-            failed_count += 1
-        elif tx.amount > voucher.remaining_balance:
-            status = "REJECTED"
-            fraud_flag = True
-            error_msg = f"Insufficient voucher balance: offline transaction of {tx.amount} exceeds voucher balance {voucher.remaining_balance}"
-            failed_count += 1
-        elif tx.amount > voucher.max_offline_transaction:
-            status = "REJECTED"
-            fraud_flag = True
-            error_msg = f"Transaction amount {tx.amount} exceeds offline risk limit of {voucher.max_offline_transaction}"
-            failed_count += 1
-        else:
-            # Check transaction count limit
-            tx_count = db.query(models.TransactionLedger).filter(models.TransactionLedger.voucher_id == tx.voucher_id).count()
-            if tx_count >= voucher.max_transactions_count:
-                status = "REJECTED"
-                fraud_flag = True
-                error_msg = "Maximum number of transactions reached for this voucher"
-                failed_count += 1
-
-        # 5. Fetch Receiver Wallet (if not registered, auto-register them for demo convenience)
-        receiver_wallet = db.query(models.Wallet).filter(models.Wallet.id == tx.receiver_wallet_id).first()
-        if not receiver_wallet:
-            # For testing/demo purposes, we can create a dummy receiver wallet
-            receiver_wallet = models.Wallet(
-                id=tx.receiver_wallet_id,
-                public_key="00" * 33,  # Mock public key
-                balance=1000.0
-            )
-            db.add(receiver_wallet)
-            db.commit()
-            db.refresh(receiver_wallet)
-
-        # 6. Apply to Ledger
-        db_tx = models.TransactionLedger(
-            voucher_id=tx.voucher_id,
-            sender_wallet_id=tx.sender_wallet_id,
-            receiver_wallet_id=tx.receiver_wallet_id,
-            amount=tx.amount,
-            sequence_number=tx.sequence_number,
-            timestamp=tx.timestamp,
-            signature=tx.signature,
-            status=status,
-            fraud_flag=fraud_flag
-        )
-        db.add(db_tx)
-
-        if status == "SETTLED":
-            # Update voucher balance and track sequence progress
-            voucher.remaining_balance -= tx.amount
-            voucher.last_settled_seq = tx.sequence_number
-
-            # Credit the receiver wallet online balance
-            receiver_wallet.balance += tx.amount
-            reconciled_count += 1
-        else:
-            # Lock the voucher if fraud is detected
-            voucher.is_active = False
-
-        db.commit()
-
-        details.append(schemas.TransactionDetail(
-            sequence_number=tx.sequence_number,
-            sender=tx.sender_wallet_id,
-            receiver=tx.receiver_wallet_id,
-            amount=tx.amount,
-            status=status,
-            error_message=error_msg
-        ))
-
-    overall_status = "SUCCESS" if failed_count == 0 else "PARTIAL_SUCCESS" if reconciled_count > 0 else "FAILED"
+    for tx in sorted(sync_req.transactions, key=lambda tx: (tx.voucher_id, tx.sequence_number, utc_naive(tx.timestamp))):
+        try:
+            begin_write(db)
+            detail = settle_one(db, tx)
+            db.commit()  # voucher, ledger and receiver credit commit together
+            details.append(detail)
+        except Exception:
+            db.rollback()
+            raise  # caller can retry the batch; settled receipts are idempotent
+    reconciled = sum(d.status == "SETTLED" for d in details)
+    failed = len(details) - reconciled
     return schemas.SyncResponse(
-        status=overall_status,
-        reconciled_count=reconciled_count,
-        failed_count=failed_count,
-        details=details
-    )
+        status="SUCCESS" if not failed else "PARTIAL_SUCCESS" if reconciled else "FAILED",
+        reconciled_count=reconciled, failed_count=failed, details=details)
