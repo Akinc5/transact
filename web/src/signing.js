@@ -68,12 +68,32 @@ export async function verifyVoucher(v, serverHex) {
   const message = [v.id,v.wallet_id,v.amount.toFixed(2),Math.floor(expiryTime(v)/1000)].join(':');
   return crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,fromDer(unhex(v.signature)),bytes(message));
 }
+// Match the Python backend's naive UTC ISO representation.
+function timestampForSigning(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?$/.test(value) || !Number.isFinite(Date.parse(value+'Z'))) {
+    throw Error('Use a UTC timestamp without a timezone suffix, as in the original receipt.');
+  }
+  const [whole, fraction=''] = value.split('.');
+  return Number(fraction) ? whole+'.'+fraction.padEnd(6,'0') : whole;
+}
+function payload(r) {
+  return [r.voucher_id,r.sender_wallet_id,r.receiver_wallet_id,Number(r.amount).toFixed(2),r.sequence_number,timestampForSigning(r.timestamp)].join(':');
+}
+export async function signReceiptCopy(keys, receipt) {
+  const normalized = {...receipt,timestamp:timestampForSigning(receipt.timestamp)};
+  const signature = await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,bytes(payload(normalized)));
+  return {...normalized,signature:hex(toDer(new Uint8Array(signature)))};
+}
+export async function verifyReceipt(receipt, keyHex) {
+  if (!/^04[0-9a-fA-F]{128}$/.test(keyHex)) throw Error('Invalid public key: expected a 65-byte uncompressed P-256 point.');
+  if (!/^(?:[0-9a-fA-F]{2})+$/.test(receipt.signature)) throw Error('Invalid signature encoding.');
+  const key = await crypto.subtle.importKey('raw',unhex(keyHex),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+  return crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,fromDer(unhex(receipt.signature)),bytes(payload(receipt)));
+}
 export async function signReceipt(keys, voucher, recipient, amount, sequence) {
-  // Match Python datetime.isoformat() exactly: naive UTC, six fractional digits
-  // when nonzero. The original backend signs the timestamp string as received.
-  const timestamp = new Date().toISOString().replace(/\.000Z$/, '').replace(/\.(\d{3})Z$/, '.$1000').replace(/Z$/, '');
-  const receipt = {voucher_id:voucher.id,sender_wallet_id:voucher.wallet_id,receiver_wallet_id:recipient,amount,sequence_number:sequence,timestamp};
-  const payload = [receipt.voucher_id,receipt.sender_wallet_id,recipient,amount.toFixed(2),sequence,timestamp].join(':');
-  const signature = await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,bytes(payload));
-  return {...receipt,signature:hex(toDer(new Uint8Array(signature)))};
+  const timestamp = new Date().toISOString().replace(/Z$/, '');
+  return signReceiptCopy(keys, {
+    voucher_id:voucher.id,sender_wallet_id:voucher.wallet_id,receiver_wallet_id:recipient,
+    amount,sequence_number:sequence,timestamp
+  });
 }

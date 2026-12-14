@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api } from './api';
 import { walletKeys, publicKey, verifyVoucher, signReceipt, expiryTime } from './signing';
+import ReceiptInspector from './ReceiptInspector';
 import './style.css';
 
 const format = n => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(n ?? 0);
@@ -20,7 +21,7 @@ function App() {
   const [message,setMessage] = useState('');
   const [error,setError] = useState(false);
   const [tab,setTab] = useState('pay');
-  const [loadAmount,setLoadAmount] = useState('1000');
+  const [loadAmount,setLoadAmount] = useState('5000');
   const [recipient,setRecipient] = useState('merchant@transact');
   const [amount,setAmount] = useState('100');
   const [receipt,setReceipt] = useState(null);
@@ -43,7 +44,8 @@ function App() {
     ]);
     const v = vouchers.find(x=>x.id===current.voucher?.id) || vouchers[0] || null;
     if(v && !await verifyVoucher(v,key.public_key))throw Error('Voucher signature could not be verified. Do not use this voucher.');
-    const next = {...current,balance:account.balance,voucher:v,history,serverKey:key.public_key};
+    const localOnly = (current.history || []).filter(r=>r.local_result && !history.some(h=>h.signature===r.signature && h.status===r.status));
+    const next = {...current,balance:account.balance,voucher:v,history:[...localOnly,...history],serverKey:key.public_key};
     save(next); return next;
   }
   async function openWallet() {
@@ -54,7 +56,7 @@ function App() {
     const keys=await walletKeys(name);
     const account=await api('/wallets/register',{id:name,public_key:await publicKey(keys)});
     const next=name===wallet.id?{...wallet,balance:account.balance}:{...initial,id:name,balance:account.balance};
-    await refresh(next);notify('Wallet connected.');
+    await refresh(next);setReceipt(null);notify('Wallet connected.');
   }
   function number(value,max) {
     const n=Number(value);
@@ -65,7 +67,7 @@ function App() {
     requireOnline();
     if(wallet.pending.length)throw Error('Synchronize pending payments first.');
     if(voucher && voucher.is_active && expiryTime(voucher)>Date.now() && voucher.remaining_balance>0)throw Error('Use your current voucher before loading another.');
-    const n=number(loadAmount,Math.min(1000,wallet.balance));
+    const n=number(loadAmount,Math.min(5000,wallet.balance));
     const v=await api('/vouchers/issue',{wallet_id:wallet.id,amount:n});
     if(!await verifyVoucher(v,wallet.serverKey))throw Error('Server signature verification failed. Refresh your wallet.');
     save({...wallet,balance:money(wallet.balance-n),voucher:v});notify('Offline funds loaded.');
@@ -98,6 +100,17 @@ function App() {
     await refresh(next);
     notify('Synchronization complete: '+result.details.filter(d=>d.status==='SETTLED').length+' settled, '+result.details.filter(d=>d.status==='DUPLICATE').length+' already settled, '+result.details.filter(d=>!['SETTLED','DUPLICATE'].includes(d.status)).length+' rejected or conflicting.');
   }
+  async function submitReceiptCopy(copy) {
+    requireOnline();
+    if(copy.sender_wallet_id!==wallet.id || copy.voucher_id!==receipt?.voucher_id)throw Error('Use a receipt belonging to your current fictional wallet.');
+    // A copy is a real request to the local clearinghouse. The original queue
+    // remains untouched; a settled original will be recognized on normal sync.
+    const result=await api('/sync',{transactions:[copy]});
+    const next={...wallet,history:[{...copy,...result.details[0],local_result:true},...wallet.history]};
+    save({...next,voucher:null});
+    try {await refresh(next);}catch(e){notify('Receipt submitted; refresh the wallet before paying again.',true);}
+    return result;
+  }
   React.useEffect(()=>{
     const offline=()=>setOnline(false);
     window.addEventListener('offline',offline);
@@ -112,12 +125,13 @@ function App() {
       {message&&<div role="status" className={'message '+(error?'error':'')}>{message}</div>}
       {wallet.id?<><div className="balances"><section className="balance primary"><small>Available offline</small><strong>{format(available)}</strong><span>{voucher?'Signed voucher · '+new Date(expiryTime(voucher)).toLocaleDateString():'No active voucher'}</span></section><section className="balance panel"><small>Online balance</small><strong>{format(wallet.balance)}</strong><span>Last confirmed by server</span></section><section className="balance panel"><small>Pending payments</small><strong>{wallet.pending.length}</strong><span>{format(wallet.pending.reduce((s,r)=>s+r.amount,0))} awaiting settlement</span></section></div>
       <nav className="tabs" aria-label="Wallet actions">{[['pay','Pay'],['load','Load funds'],['activity','Activity']].map(([key,label])=><button key={key} className={tab===key?'active':''} onClick={()=>setTab(key)} disabled={busy}>{label}</button>)}</nav>
-      {tab==='pay'&&<section className="panel form"><h2>Send a payment</h2><p>Enter a recipient and amount. The receipt is signed on your device and saved locally.</p><label htmlFor="recipient">Recipient wallet</label><input id="recipient" value={recipient} onChange={e=>setRecipient(e.target.value)} disabled={busy}/><label htmlFor="amount">Amount (INR)</label><input id="amount" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)} disabled={busy}/><small>Per payment limit: {format(voucher?.max_offline_transaction??200)}. Funds are not credited until the server settles the receipt.</small><button className="action" disabled={busy||!available} onClick={()=>run(pay)}>Sign & save payment</button>{!available&&<button className="secondary" onClick={()=>setTab('load')}>Load offline funds</button>}</section>}
-      {tab==='load'&&<section className="panel form"><h2>Load offline funds</h2><p>Reserve a portion of your online wallet balance in a server-signed voucher.</p><label htmlFor="loadAmount">Amount (INR)</label><input id="loadAmount" value={loadAmount} inputMode="decimal" onChange={e=>setLoadAmount(e.target.value)} disabled={busy}/><div className="presets">{[200,500,1000].map(n=><button key={n} className="secondary" onClick={()=>setLoadAmount(String(n))} disabled={busy}>{format(n)}</button>)}</div><small>Online connection required. The app loads up to ₹1,000 at a time; existing voucher funds must be used first.</small><button className="action" disabled={busy||!online} onClick={()=>run(loadFunds)}>Load funds</button></section>}
+      {tab==='pay'&&<section className="panel form"><h2>Send a payment</h2><p>Enter a recipient and amount. The receipt is signed on your device and saved locally.</p><label htmlFor="recipient">Recipient wallet</label><input id="recipient" value={recipient} onChange={e=>setRecipient(e.target.value)} disabled={busy}/><label htmlFor="amount">Amount (INR)</label><input id="amount" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)} disabled={busy}/><small>Per payment limit: {format(voucher?.max_offline_transaction??2000)}. Funds are not credited until the server settles the receipt.</small><button className="action" disabled={busy||!available} onClick={()=>run(pay)}>Sign & save payment</button>{!available&&<button className="secondary" onClick={()=>setTab('load')}>Load offline funds</button>}</section>}
+      {tab==='load'&&<section className="panel form"><h2>Load offline funds</h2><p>Reserve a portion of your online wallet balance in a server-signed voucher.</p><label htmlFor="loadAmount">Amount (INR)</label><input id="loadAmount" value={loadAmount} inputMode="decimal" onChange={e=>setLoadAmount(e.target.value)} disabled={busy}/><div className="presets">{[1000,2000,5000].map(n=><button key={n} className="secondary" onClick={()=>setLoadAmount(String(n))} disabled={busy}>{format(n)}</button>)}</div><small>Online connection required. The app loads up to ₹5,000 at a time; existing voucher funds must be used first.</small><button className="action" disabled={busy||!online} onClick={()=>run(loadFunds)}>Load funds</button></section>}
       {tab==='activity'&&<section className="panel activity"><div className="section-head"><div><h2>Payment activity</h2><p>Local signed receipts and confirmed clearinghouse transactions.</p></div><button disabled={busy||!online} onClick={()=>run(sync)}>{wallet.pending.length?'Sync payments':'Refresh'}</button></div>
         <h3>Pending</h3>{wallet.pending.length?wallet.pending.map(r=><div className="transaction" key={r.signature}><div><strong>{r.receiver_wallet_id}</strong><small>Sequence #{r.sequence_number}</small></div><div><strong>{format(r.amount)}</strong><span className="pill pending">Pending</span></div><button className="secondary" onClick={()=>setReceipt(r)}>Receipt</button></div>):<p className="empty">No pending payments.</p>}
         <h3>Server history</h3>{rows.length?rows.map((r,i)=><div className="transaction" key={r.id??i}><div><strong>{r.sender_wallet_id===wallet.id?r.receiver_wallet_id:r.sender_wallet_id}</strong><small>Sequence #{r.sequence_number} · {r.sender_wallet_id===wallet.id?'Sent':'Received'}</small></div><div><strong>{format(r.amount)}</strong><span className={'pill '+(r.status==='SETTLED'?'settled':r.status==='DUPLICATE'?'pending':'failed')}>{r.status}</span></div><button className="secondary" onClick={()=>setReceipt(r)}>Receipt</button></div>):<p className="empty">No server transactions yet.</p>}</section>}
-      {receipt&&<section className="panel receipt"><div className="section-head"><h2>Payment receipt</h2><button className="secondary" onClick={()=>setReceipt(null)}>Close</button></div><p>{receipt.sender_wallet_id} → {receipt.receiver_wallet_id}</p><strong>{format(receipt.amount)}</strong><details><summary>View signed payment data</summary><pre>{JSON.stringify(receipt,null,2)}</pre></details></section>}
+      {receipt&&<ReceiptInspector key={receipt.signature+':'+(receipt.status||'pending')} receipt={receipt} walletId={wallet.id} online={online} busy={busy} onClose={()=>setReceipt(null)} onSubmit={submitReceiptCopy}/>}
+
       </>:<section className="panel empty"><h2>Open your wallet to get started</h2><p>Connect once to register your device key and retrieve your balance.</p></section>}
     </main><footer>Local payment prototype · no real bank transfer or offline merchant transport.</footer>
   </div>;

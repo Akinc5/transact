@@ -22,8 +22,8 @@ class Voucher(Base):
     remaining_balance = Column(Float, nullable=False)
     
     # Risk Limits
-    max_offline_transaction = Column(Float, default=200.0)
-    max_cumulative_spending = Column(Float, default=1000.0)
+    max_offline_transaction = Column(Float, default=2000.0)
+    max_cumulative_spending = Column(Float, default=5000.0)
     max_transactions_count = Column(Integer, default=10)
     
     expiry = Column(DateTime, nullable=False)

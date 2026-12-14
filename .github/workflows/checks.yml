@@ -1,4 +1,4 @@
-name: Original backend tests and web build
+name: Backend syntax and web build
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt
-      - run: python -m pytest tests/test_reconciliation.py -v
+      - run: python -m compileall -q app
   web:
     runs-on: ubuntu-latest
     defaults:

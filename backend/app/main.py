@@ -18,7 +18,7 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Enable CORS for Flutter web / local client debugging
+# Allow the local React wallet to access the API
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -29,7 +29,7 @@ app.add_middleware(
 
 @app.get("/api/public-key")
 def get_public_key():
-    """Retrieve the server public key for verifying voucher signatures on mobile."""
+    """Retrieve the server public key for verifying voucher signatures."""
     return {"public_key": crypto.get_server_public_key_hex()}
 
 @app.post("/api/wallets/register", response_model=schemas.WalletResponse, status_code=status.HTTP_201_CREATED)
@@ -93,7 +93,7 @@ def issue_voucher(req: schemas.VoucherIssueRequest, db: Session = Depends(get_db
         wallet_id=req.wallet_id,
         amount=req.amount,
         remaining_balance=req.amount,
-        max_offline_transaction=min(200.0, req.amount),
+        max_offline_transaction=min(2000.0, req.amount),
         max_cumulative_spending=req.amount,
         max_transactions_count=10,
         expiry=expiry,
