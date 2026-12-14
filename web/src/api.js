@@ -9,6 +9,10 @@ export async function api(path, body) {
     cache: 'no-store',
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Request failed (' + response.status + ')');
+  if (!response.ok) {
+    const error = new Error(typeof data.detail === 'string' ? data.detail : 'Request failed (' + response.status + ')');
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }

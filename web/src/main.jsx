@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { api } from './api';
 import { walletKeys, publicKey, verifyVoucher, signReceipt, expiryTime } from './signing';
 import ReceiptInspector from './ReceiptInspector';
+import MerchantAccount from './MerchantAccount';
 import './style.css';
 
 const format = n => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(n ?? 0);
@@ -120,7 +121,7 @@ function App() {
   },[]);
   const rows=wallet.history;
   return <div className="shell">
-    <header><div className="brand"><span className="logo">T</span><div><strong>Transact</strong><small>Offline wallet</small></div></div><button className={'connection '+(online?'connected':'disconnected')} disabled={busy} onClick={()=>{setOnline(!online);notify(online?'Offline mode: server requests disabled.':'Online mode: sync when ready.');}}><i/>{online?'Online':'Offline (simulated)'} <span>⇄</span></button></header>
+    <header><div className="brand"><span className="logo">T</span><div><strong>Transact</strong><small>Offline wallet</small></div></div><div className="header-actions"><a className="merchant-link" href="?view=merchant" target="_blank" rel="noopener">Merchant account ↗</a><button className={'connection '+(online?'connected':'disconnected')} disabled={busy} onClick={()=>{setOnline(!online);notify(online?'Offline mode: server requests disabled.':'Online mode: sync when ready.');}}><i/>{online?'Online':'Offline (simulated)'} <span>⇄</span></button></div></header>
     <main>
       <div className="title"><div><p className="eyebrow">YOUR WALLET</p><h1>Payments, even offline.</h1><p>Load funds, sign a payment and settle when you reconnect.</p></div><span className="notice">Prototype · fictional money</span></div>
       <section className="account panel"><label htmlFor="wallet">Wallet ID</label><div className="inline"><input id="wallet" value={id} onChange={e=>setId(e.target.value)} disabled={busy}/><button disabled={busy||!online} onClick={()=>run(openWallet)}>{wallet.id===id?'Connect / refresh':'Open wallet'}</button></div>{wallet.id&&<small>Current wallet: {wallet.id}</small>}</section>
@@ -138,4 +139,5 @@ function App() {
     </main><footer>Local payment prototype · no real bank transfer or offline merchant transport.</footer>
   </div>;
 }
-createRoot(document.getElementById('root')).render(<App/>);
+const merchantView = new URLSearchParams(window.location.search).get('view') === 'merchant';
+createRoot(document.getElementById('root')).render(merchantView ? <MerchantAccount/> : <App/>);
