@@ -87,7 +87,9 @@ export async function signReceiptCopy(keys, receipt) {
 export async function verifyReceipt(receipt, keyHex) {
   if (!/^04[0-9a-fA-F]{128}$/.test(keyHex)) throw Error('Invalid public key: expected a 65-byte uncompressed P-256 point.');
   if (!/^(?:[0-9a-fA-F]{2})+$/.test(receipt.signature)) throw Error('Invalid signature encoding.');
-  const key = await crypto.subtle.importKey('raw',unhex(keyHex),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+  let key;
+  try {key = await crypto.subtle.importKey('raw',unhex(keyHex),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);}
+  catch {throw Error('Invalid public key: the edited value is not a valid P-256 curve point.');}
   return crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,fromDer(unhex(receipt.signature)),bytes(payload(receipt)));
 }
 export async function signReceipt(keys, voucher, recipient, amount, sequence) {

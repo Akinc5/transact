@@ -5,7 +5,7 @@ const fields = ['voucher_id','sender_wallet_id','receiver_wallet_id','amount','s
 const clean = r => Object.fromEntries(fields.map(k=>[k,r[k]]));
 const stringify = r => JSON.stringify(clean(r),null,2);
 
-export default function ReceiptInspector({receipt,walletId,online,busy,onClose,onSubmit}) {
+export default function ReceiptInspector({receipt,walletId,online,busy,hasPending,onClose,onSubmit}) {
   const [json,setJson]=useState(stringify(receipt));
   const [key,setKey]=useState('');
   const [result,setResult]=useState(null);
@@ -66,9 +66,10 @@ export default function ReceiptInspector({receipt,walletId,online,busy,onClose,o
       <div className="test-actions">
         {own&&<button className="secondary" disabled={disabled} onClick={()=>perform(useKey)}>Show my public key</button>}
         <button className="secondary" disabled={disabled} onClick={()=>perform(verify)}>Verify signature</button>
-        {own&&<button disabled={disabled||!online} onClick={()=>perform(submit)}>Submit JSON to backend</button>}
+        {own&&<button disabled={disabled||!online||hasPending} onClick={()=>perform(submit)}>Submit JSON to backend</button>}
       </div>
       {result&&<div className="test-result" role="status"><strong>{result.kind}</strong>{result.message&&<p>{result.message}</p>}{result.data&&<pre>{JSON.stringify(result.data,null,2)}</pre>}</div>}
+      {hasPending&&<small>Sync your original pending payments before submitting a test copy. Local signature verification is still available.</small>}
       <small>Verification with an edited key is local only. The backend always uses the registered public key, not this editable field.</small>
     </details>
   </section>;

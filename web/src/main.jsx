@@ -102,14 +102,16 @@ function App() {
   }
   async function submitReceiptCopy(copy) {
     requireOnline();
+    if(wallet.pending.length)throw Error('Sync your original pending payments before submitting a test copy.');
     if(copy.sender_wallet_id!==wallet.id || copy.voucher_id!==receipt?.voucher_id)throw Error('Use a receipt belonging to your current fictional wallet.');
-    // A copy is a real request to the local clearinghouse. The original queue
-    // remains untouched; a settled original will be recognized on normal sync.
-    const result=await api('/sync',{transactions:[copy]});
-    const next={...wallet,history:[{...copy,...result.details[0],local_result:true},...wallet.history]};
-    save({...next,voucher:null});
-    try {await refresh(next);}catch(e){notify('Receipt submitted; refresh the wallet before paying again.',true);}
-    return result;
+    setBusy(true);
+    try {
+      const result=await api('/sync',{transactions:[copy]});
+      const next={...wallet,history:[{...copy,...result.details[0],local_result:true},...wallet.history]};
+      save({...next,voucher:null});
+      try {await refresh(next);}catch(e){notify('Receipt submitted; refresh the wallet before paying again.',true);}
+      return result;
+    } finally {setBusy(false);}
   }
   React.useEffect(()=>{
     const offline=()=>setOnline(false);
@@ -130,7 +132,7 @@ function App() {
       {tab==='activity'&&<section className="panel activity"><div className="section-head"><div><h2>Payment activity</h2><p>Local signed receipts and confirmed clearinghouse transactions.</p></div><button disabled={busy||!online} onClick={()=>run(sync)}>{wallet.pending.length?'Sync payments':'Refresh'}</button></div>
         <h3>Pending</h3>{wallet.pending.length?wallet.pending.map(r=><div className="transaction" key={r.signature}><div><strong>{r.receiver_wallet_id}</strong><small>Sequence #{r.sequence_number}</small></div><div><strong>{format(r.amount)}</strong><span className="pill pending">Pending</span></div><button className="secondary" onClick={()=>setReceipt(r)}>Receipt</button></div>):<p className="empty">No pending payments.</p>}
         <h3>Server history</h3>{rows.length?rows.map((r,i)=><div className="transaction" key={r.id??i}><div><strong>{r.sender_wallet_id===wallet.id?r.receiver_wallet_id:r.sender_wallet_id}</strong><small>Sequence #{r.sequence_number} · {r.sender_wallet_id===wallet.id?'Sent':'Received'}</small></div><div><strong>{format(r.amount)}</strong><span className={'pill '+(r.status==='SETTLED'?'settled':r.status==='DUPLICATE'?'pending':'failed')}>{r.status}</span></div><button className="secondary" onClick={()=>setReceipt(r)}>Receipt</button></div>):<p className="empty">No server transactions yet.</p>}</section>}
-      {receipt&&<ReceiptInspector key={receipt.signature+':'+(receipt.status||'pending')} receipt={receipt} walletId={wallet.id} online={online} busy={busy} onClose={()=>setReceipt(null)} onSubmit={submitReceiptCopy}/>}
+      {receipt&&<ReceiptInspector key={receipt.signature+':'+(receipt.status||'pending')} receipt={receipt} walletId={wallet.id} online={online} busy={busy} hasPending={wallet.pending.length>0} onClose={()=>setReceipt(null)} onSubmit={submitReceiptCopy}/>}
 
       </>:<section className="panel empty"><h2>Open your wallet to get started</h2><p>Connect once to register your device key and retrieve your balance.</p></section>}
     </main><footer>Local payment prototype · no real bank transfer or offline merchant transport.</footer>

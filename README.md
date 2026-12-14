@@ -48,7 +48,7 @@ Use a fresh fictional wallet with a ₹5,000 voucher (new vouchers support ₹2,
 - Try ₹2,001 in Pay: client rejects. To exercise the server, edit a copy to amount 2001 and the next unused sequence (2 for this example), Sign edited copy, then Submit JSON to backend: REJECTED, offline risk limit. Keep remaining voucher balance above ₹2,001 to isolate this rule.
 - Change the recipient of the original settled receipt, keep sequence 1, Sign edited copy, then Submit JSON to backend: CONFLICT and the voucher is deactivated. Do this last.
 
-The editable key is only used for local verification. The server always reads the registered wallet key. JSON submission uses the actual /api/sync route and can change the fictional ledger; the original saved copy is never overwritten. Do not run these operations against real payment systems. No automated test suite is tracked now; the original tests are recoverable from commit 13a092a.
+The editable key is only used for local verification. The server always reads the registered wallet key. Synchronize pending payments before submitting test copies. JSON submission uses the actual /api/sync route and can change the fictional ledger; the original saved copy is never overwritten. Do not run these operations against real payment systems. No automated test suite is tracked now; the original tests are recoverable from commit 13a092a.
 
 ## Structure
 
