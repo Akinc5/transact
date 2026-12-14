@@ -1,90 +1,60 @@
-# Transact — Offline payment reconciliation prototype
+# Transact
 
-Transact demonstrates a signed-voucher payment protocol for intermittent connectivity. The FastAPI clearinghouse issues vouchers, the client signs offline receipts with ECDSA P-256, and the server reconciles those receipts when connectivity returns. All balances are fictional. There is no real UPI, bank, or merchant integration.
+A local offline payment prototype. The React wallet signs receipts with ECDSA P-256 and the original FastAPI clearinghouse reconciles them in SQLite. All balances are fictional; no real UPI or bank integration.
 
-## Browser interview demo
+## Run locally
 
-No Flutter, Node.js or external API key is required. Open PowerShell in the repository root.
+Prerequisites: Python 3.10+ and Node.js 20+ (22 recommended).
 
-```powershell
-git clone https://github.com/Akinc5/transact.git
-cd transact
-powershell -ExecutionPolicy Bypass -File .\run-web-demo.ps1
-```
+Open two PowerShell terminals in the repository root.
 
-If already cloned, use `git pull --ff-only origin main` instead of cloning again. The launcher reuses installed Python 3 (3.11+ recommended), installs only the five runtime dependencies, and uses a separate SQLite database and signing key. Open **http://127.0.0.1:8000/demo**. Leave the server running.
-
-### Walkthrough
-
-1. Issue a ₹1,000 voucher. The server reserves fictional funds and returns a signed voucher.
-2. Switch offline and sign a ₹100 payment. Browser Web Crypto creates the receipt with sequence #1, without API requests.
-3. Verify and accept locally. Both the voucher signature and receipt signature are checked. Acceptance is provisional.
-4. Reconnect and reconcile. The real server updates escrow, credits the merchant and writes the settlement record atomically.
-5. In the integrity lab, retry the same receipt (DUPLICATE, no extra credit), test a gap (retryable REJECTED), and a ₹201 payment (REJECTED). Run the conflicting-receipt case last (CONFLICT, deactivates voucher).
-
-The page displays actual API results, per-walkthrough ledger entries, balances, a trace and architecture notes. A new walkthrough creates fresh fictional wallets; it does not reset all existing records.
-
-## Architecture
-
-```mermaid
-flowchart LR
- A[Online voucher issuance] --> B[Local signing]
- B --> C[Merchant signature verification]
- C --> D[Online clearinghouse]
- D --> E[SQLite ledger and balance updates]
-```
-
-The browser uses a non-exportable software private key. The Flutter client has Android Keystore integration with a software fallback; hardware isolation is not guaranteed on every platform. Offline transport is simulated, and browser receipts are held in memory.
-
-### Reconciliation guarantees
-
-- Signature, ownership, active status, expiry, positive whole-paise amount and consecutive sequence checks.
-- ₹200 per-payment cap, ₹1,000 aggregate active offline balance cap and ten transactions per voucher; seven-day expiry. These are internal demo policies, not claims of regulatory approval.
-- Each receipt is committed in one database transaction. SQLite uses `BEGIN IMMEDIATE` before reads; a partial unique index permits one successful settlement per voucher and sequence.
-- Exact retries do not credit twice. Conflicting signed receipts deactivate the voucher; sequence gaps are retryable. Expired vouchers are rejected at reconciliation time.
-- Keys and local databases are ignored by Git. Optional `TRANSACT_KEY_PASSPHRASE` encrypts newly created server keys; existing keys are not silently rotated or converted.
-
-## Manual launch
+**Terminal 1 — backend**
 
 ```powershell
 cd backend
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:DATABASE_URL = "sqlite:///./interview-demo.db"
-$env:TRANSACT_KEY_PATH = "interview-demo-key.pem"
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m pip install -r requirements.txt
+$env:DATABASE_URL = "sqlite:///./wallet.db"
+$env:TRANSACT_KEY_PATH = "wallet-key.pem"
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-API reference: http://127.0.0.1:8000/docs. Use only loopback or a trusted local network. Do not expose the unauthenticated API publicly.
+**Terminal 2 — React**
 
-## Repository
-
-```
-backend/
-  app/               FastAPI, models, crypto, reconciliation
-  app/demo/          Browser client (HTML, CSS, JS)
-  tests/             Backend regression tests
-  browser_tests/     Chromium end-to-end test
-  requirements.txt
-  requirements-dev.txt
-mobile/              Flutter client and platform source
-docs/design.md       Protocol design and limitations
-run-web-demo.ps1     Windows browser launcher
+```powershell
+cd web
+npm install
+npm run dev
 ```
 
-## Testing
+Open http://127.0.0.1:5173. OpenAPI: http://127.0.0.1:8000/docs.
 
-From `backend/`:
+## Use the wallet
 
-```sh
-python -m pip install -r requirements-dev.txt
-python -m pytest -q tests
-python -m playwright install chromium
-python -m pytest -q browser_tests
+1. Open the existing wallet ID `akshansh@transact` (or enter your own fictional ID). A browser key is registered with the backend.
+2. Choose **Load funds** and load ₹1,000 while online.
+3. Use the network toggle to simulate offline operation. On **Pay**, enter `merchant@transact` and ₹100. Click **Sign & save payment**. The local available amount becomes ₹900 and the pending receipt is visible under Activity.
+4. Toggle online, then **Sync payments**. The backend verifies the receipt and credits the recipient; inspect SETTLED in server history. The default recipient is auto-created by the existing mock onboarding logic if absent.
+5. To see incoming payments, open a different fictional wallet ID in a separate browser profile before payment, then open or refresh that wallet after settlement.
+
+The browser retains a non-exportable software signing key in IndexedDB and payment state in localStorage. Use one tab per wallet. Do not clear browser storage while pending payments exist. There is no separate walkthrough or attack generator, no real BLE/NFC exchange or independent offline merchant confirmation. Offline signing is local; a payment is not complete until server settlement. Initial page load and backend connection must be online; the network switch simulates disconnection.
+
+## Existing tests
+
+Run from backend (no running API needed):
+
+```powershell
+python -m pytest tests/test_reconciliation.py -v
 ```
 
-The GitHub Actions workflow checks voucher validation, replay, sequence gaps, concurrent settlement and the browser flow with isolated databases.
+The original six tests cover wallet storage, voucher signature, successful reconciliation, conflicting receipts, rollback and insufficient balance. No new test cases were added. To run just one, use `python -m pytest tests/test_reconciliation.py -k sequence_rollback -v`.
 
-## Remaining work
+## Structure
 
-Authentication/authorization, production bank escrow recovery and settlement, secure key management, fixed-point database storage, production PostgreSQL concurrency, real BLE/NFC, durable encrypted client queues, device attestation and real fraud modeling remain future work. The current system detects conflicts on reconnect; it cannot guarantee immediate global double-spend prevention while disconnected. Existing databases with conflicting settled rows must be investigated before adding the unique index; never silently delete financial history.
+```
+backend/app/         Original FastAPI routes, SQLite models, signing, reconciliation
+backend/tests/       Original six reconciliation tests
+web/src/            React wallet, API client, browser signing, CSS
+docs/design.md      Original design background
+```
+
+The Flutter folder and previous interview-specific browser demo were removed from the current tree; Git history still contains them. The original backend was restored with small compatibility and validation fixes for the React wallet. This is not a production payment system: authentication, robust concurrent settlement, durable database constraints, trusted offline transport and real escrow remain future work. Do not expose the backend publicly or use actual financial information.

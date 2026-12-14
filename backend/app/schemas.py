@@ -1,7 +1,6 @@
-from pydantic import BaseModel, Field, ConfigDict, field_validator, field_serializer
+from pydantic import BaseModel, Field, ConfigDict
 from typing import List, Optional
 import datetime
-from decimal import Decimal
 
 class WalletRegister(BaseModel):
     id: str = Field(..., json_schema_extra={"example": "9999999999@transact"})
@@ -16,14 +15,7 @@ class WalletResponse(BaseModel):
 
 class VoucherIssueRequest(BaseModel):
     wallet_id: str = Field(..., json_schema_extra={"example": "9999999999@transact"})
-    amount: float = Field(..., gt=0, le=1000, allow_inf_nan=False, description="Demo voucher cap: INR 1,000")
-
-    @field_validator("amount")
-    @classmethod
-    def whole_paise(cls, value):
-        if Decimal(str(value)) != Decimal(str(value)).quantize(Decimal("0.01")):
-            raise ValueError("Amount must have at most two decimal places")
-        return value
+    amount: float = Field(..., gt=0, le=5000, description="Amount to load, maximum ₹5,000")
 
 class VoucherResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -40,35 +32,19 @@ class VoucherResponse(BaseModel):
     signature: str
     is_active: bool
 
-    @field_serializer('expiry')
-    def serialize_expiry(self, value):
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=datetime.timezone.utc)
-        return value.isoformat()
-
 class OfflineTransaction(BaseModel):
     voucher_id: str
     sender_wallet_id: str
     receiver_wallet_id: str
-    amount: float = Field(gt=0, le=1000000, allow_inf_nan=False)
-    sequence_number: int = Field(gt=0, le=2147483647)
+    amount: float = Field(gt=0, allow_inf_nan=False)
+    sequence_number: int = Field(gt=0)
     timestamp: datetime.datetime
     signature: str
-
-    @field_validator("amount")
-    @classmethod
-    def whole_paise(cls, value):
-        if Decimal(str(value)) != Decimal(str(value)).quantize(Decimal("0.01")):
-            raise ValueError("Amount must have at most two decimal places")
-        return value
 
 class SyncRequest(BaseModel):
     transactions: List[OfflineTransaction]
 
 class TransactionDetail(BaseModel):
-    voucher_id: str
-    signature: str
-    retryable: bool = False
     sequence_number: int
     sender: str
     receiver: str

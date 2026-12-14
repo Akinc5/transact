@@ -1,37 +1,27 @@
 from fastapi import FastAPI, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 import uuid
-import os
 import datetime
 from typing import List
-from pathlib import Path
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
 
 from .database import engine, Base, get_db
 from . import models, schemas, crypto, reconciliation
 
 # Initialize SQLite database tables
 Base.metadata.create_all(bind=engine)
-# create_all does not retrofit indexes on an existing table. Preserve old data;
-# startup deliberately fails if historical settled duplicates must be reconciled.
-for index in models.TransactionLedger.__table__.indexes:
-    if index.name == 'uq_settled_voucher_sequence':
-        index.create(bind=engine, checkfirst=True)
 
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(
     title="Transact Offline UPI Backend",
-    description="Academic offline payment reconciliation demo; fictional balances only.",
+    description="Local offline payment prototype using fictional balances.",
     version="1.0.0"
 )
 
 # Enable CORS for Flutter web / local client debugging
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "").split(",") if origin.strip()],
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -45,12 +35,14 @@ def get_public_key():
 @app.post("/api/wallets/register", response_model=schemas.WalletResponse, status_code=status.HTTP_201_CREATED)
 def register_wallet(wallet: schemas.WalletRegister, db: Session = Depends(get_db)):
     """Register a mobile device public key under a unique wallet ID (UPI ID or Phone number)."""
-    reconciliation.begin_write(db)
-    db_wallet = db.query(models.Wallet).filter(models.Wallet.id == wallet.id).with_for_update().first()
+    db_wallet = db.query(models.Wallet).filter(models.Wallet.id == wallet.id).first()
     if db_wallet:
-        if db_wallet.public_key != wallet.public_key:
-            raise HTTPException(status_code=409, detail="Wallet already registered with another key")
+        # Allow claiming a mock receiver, but do not replace an actual signing key.
+        if db_wallet.public_key != wallet.public_key and db_wallet.public_key != "00" * 33:
+            raise HTTPException(status_code=409, detail="Wallet already has a different key. Use your original browser profile or another wallet ID.")
+        db_wallet.public_key = wallet.public_key
         db.commit()
+        db.refresh(db_wallet)
         return db_wallet
 
     db_wallet = models.Wallet(id=wallet.id, public_key=wallet.public_key)
@@ -73,23 +65,15 @@ def issue_voucher(req: schemas.VoucherIssueRequest, db: Session = Depends(get_db
     Issue a cryptographically signed voucher for offline use.
     Deducts the voucher amount from the user's online bank ledger balance.
     """
-    reconciliation.begin_write(db)
-    wallet = db.query(models.Wallet).filter(models.Wallet.id == req.wallet_id).with_for_update().first()
+    wallet = db.query(models.Wallet).filter(models.Wallet.id == req.wallet_id).first()
     if not wallet:
         raise HTTPException(status_code=404, detail="Wallet not registered")
     
-    outstanding = db.query(models.Voucher).filter(
-        models.Voucher.wallet_id == req.wallet_id,
-        models.Voucher.is_active == True,
-        models.Voucher.expiry > datetime.datetime.utcnow()
-    ).all()
-    if sum((reconciliation.money(v.remaining_balance) for v in outstanding), reconciliation.money(0)) + reconciliation.money(req.amount) > reconciliation.money(1000):
-        raise HTTPException(status_code=400, detail="Active offline balance would exceed INR 1,000 demo cap")
     if wallet.balance < req.amount:
         raise HTTPException(status_code=400, detail="Insufficient online ledger balance to issue voucher")
 
     # Lock the funds from the online wallet ledger balance
-    wallet.balance = float(reconciliation.money(wallet.balance) - reconciliation.money(req.amount))
+    wallet.balance -= req.amount
     
     voucher_id = str(uuid.uuid4())
     # Voucher expires in 7 days
@@ -176,7 +160,6 @@ def get_fraud_dashboard(db: Session = Depends(get_db)):
 @app.post("/api/reset-demo")
 def reset_demo(db: Session = Depends(get_db)):
     """Reset database tables for a fresh demonstration run."""
-    reconciliation.begin_write(db)
     db.query(models.TransactionLedger).delete()
     db.query(models.Voucher).delete()
     # Reset wallet balances to 10,000
@@ -186,12 +169,3 @@ def reset_demo(db: Session = Depends(get_db)):
     db.commit()
     return {"status": "Demo reset successful", "wallets_reset": len(wallets)}
 
-
-# Dependency-free browser demo; same origin as the API, no Flutter build required.
-DEMO_DIR = Path(__file__).resolve().parent / "demo"
-app.mount("/demo-assets", StaticFiles(directory=DEMO_DIR), name="demo-assets")
-
-@app.get("/", include_in_schema=False)
-@app.get("/demo", include_in_schema=False)
-def browser_demo():
-    return FileResponse(DEMO_DIR / "index.html")

@@ -1,43 +1,18 @@
-# Secrets and local data
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-*.db
-*.db-wal
-*.db-shm
-*.sqlite
-*.sqlite3
-.transact-key-*
-
-# Python
 __pycache__/
 *.py[cod]
 .venv/
 venv/
-env/
 .pytest_cache/
-.coverage
-htmlcov/
-
-# Flutter / Dart
-**/build/
-**/.dart_tool/
-**/.flutter-plugins
-**/.flutter-plugins-dependencies
-**/.pub-cache/
-**/.pub/
-
-# Generated artifacts and editor data
+*.db
+*.db-wal
+*.db-shm
+*.pem
+*.key
+.env
+.env.*
+!.env.example
 node_modules/
-.next/
 dist/
-.cache/
-*.pdf
-*.zip
 *.log
+*.pdf
 .DS_Store
-Thumbs.db
-.vscode/
-.idea/
